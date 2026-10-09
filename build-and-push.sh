@@ -28,4 +28,4 @@ echo "==> 推送 ${REMOTE_IMAGE}"
 docker push "${REMOTE_IMAGE}"
 
 echo "==> 完成：${REMOTE_IMAGE}"
-echo "提示：推送后同步修改 k8s/01-pm-log-deployment.yaml 的 image tag 并发版。"
+echo "提示：推送后同步修改 k8s/02-pm-log-deployment.yaml 的 image tag 并发版。"

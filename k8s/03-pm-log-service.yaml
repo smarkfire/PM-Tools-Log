@@ -1,0 +1,17 @@
+# pm-log-service Service（从原 01-pm-log-deployment.yaml 拆出，平台部署工具不支持多文档 yaml）
+apiVersion: v1
+kind: Service
+metadata:
+  name: pm-log-service
+  namespace: cce-ts-scyy-qyhgdmx
+  labels:
+    app: pm-log
+spec:
+  type: ClusterIP
+  selector:
+    app: pm-log
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+      protocol: TCP

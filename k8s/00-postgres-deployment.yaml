@@ -43,7 +43,7 @@ spec:
           env:
             - name: POSTGRES_USER
               value: logadmin
-            # TODO: 如需改密码，01-pm-log-deployment.yaml 的 DB_PASSWORD 必须同步改
+            # TODO: 如需改密码，02-pm-log-deployment.yaml 的 DB_PASSWORD 必须同步改
             - name: POSTGRES_PASSWORD
               value: 'PmLog@2026Db!Cce'
             - name: POSTGRES_DB
@@ -78,20 +78,3 @@ spec:
         - name: pg-data
           persistentVolumeClaim:
             claimName: pvc-llm-benchmark-test
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: pm-log-pg-service
-  namespace: cce-ts-scyy-qyhgdmx
-  labels:
-    app: pm-log-postgres
-spec:
-  type: ClusterIP
-  selector:
-    app: pm-log-postgres
-  ports:
-    - name: postgres
-      port: 5432
-      targetPort: 5432
-      protocol: TCP

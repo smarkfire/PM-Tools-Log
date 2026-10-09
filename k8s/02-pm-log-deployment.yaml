@@ -4,7 +4,7 @@
 #
 # 前置条件：
 #   - 镜像已由 build-and-push.sh 推送（linux/arm64）
-#   - k8s/00-postgres.yaml 已部署且 pm-log-postgres Pod Running
+#   - k8s/00-postgres-deployment.yaml 和 01-postgres-service.yaml 已部署且 pm-log-postgres Pod Running
 #   - 首次启动自动建表（initDb 幂等）；开户 SQL 见仓库根目录
 #     开户SQL_跳板机执行_勿提交.txt（不入库）
 #
@@ -48,7 +48,7 @@ spec:
             - containerPort: 3000
               protocol: TCP
           env:
-            # ---- 数据库（k8s/00-postgres.yaml 的 Service）----
+            # ---- 数据库（k8s/01-postgres-service.yaml 的 Service）----
             - name: DB_HOST
               value: pm-log-pg-service
             - name: DB_PORT
@@ -107,20 +107,3 @@ spec:
             timeoutSeconds: 3
             periodSeconds: 5
             failureThreshold: 3
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: pm-log-service
-  namespace: cce-ts-scyy-qyhgdmx
-  labels:
-    app: pm-log
-spec:
-  type: ClusterIP
-  selector:
-    app: pm-log
-  ports:
-    - name: http
-      port: 3000
-      targetPort: 3000
-      protocol: TCP

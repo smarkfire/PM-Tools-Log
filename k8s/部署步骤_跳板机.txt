@@ -7,7 +7,8 @@ PM-Tools-Log 日志管理系统 —— 跳板机部署步骤（测试环境 CCE�
 ------------------------------------------------------------
 1. 部署 PostgreSQL（首次）
 ------------------------------------------------------------
-kubectl apply -f 00-postgres.yaml
+kubectl apply -f 00-postgres-deployment.yaml
+kubectl apply -f 01-postgres-service.yaml
 kubectl get pod -n cce-ts-scyy-qyhgdmx -l app=pm-log-postgres -w
 # 等到 Running。若一直起不来，看日志：
 #   kubectl logs -n cce-ts-scyy-qyhgdmx deploy/pm-log-postgres
@@ -16,7 +17,8 @@ kubectl get pod -n cce-ts-scyy-qyhgdmx -l app=pm-log-postgres -w
 ------------------------------------------------------------
 2. 部署应用
 ------------------------------------------------------------
-kubectl apply -f 01-pm-log-deployment.yaml
+kubectl apply -f 02-pm-log-deployment.yaml
+kubectl apply -f 03-pm-log-service.yaml
 kubectl rollout status -n cce-ts-scyy-qyhgdmx deploy/pm-log
 # 确认建表成功：
 kubectl logs -n cce-ts-scyy-qyhgdmx deploy/pm-log | grep -E "初始化|启动"
