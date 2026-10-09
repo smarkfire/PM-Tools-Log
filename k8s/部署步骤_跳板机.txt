@@ -1,0 +1,63 @@
+============================================================
+PM-Tools-Log 日志管理系统 —— 跳板机部署步骤（测试环境 CCE）
+============================================================
+前置：镜像已推送 paas-devops.ceic.com/ceit/ce-coalchemllm-docker/snapshot/pm-log:0.1.0
+集群：cce-ts-scyy-ccecluster  命名空间：cce-ts-scyy-qyhgdmx
+
+------------------------------------------------------------
+1. 部署 PostgreSQL（首次）
+------------------------------------------------------------
+kubectl apply -f 00-postgres.yaml
+kubectl get pod -n cce-ts-scyy-qyhgdmx -l app=pm-log-postgres -w
+# 等到 Running。若一直起不来，看日志：
+#   kubectl logs -n cce-ts-scyy-qyhgdmx deploy/pm-log-postgres
+# 常见：NAS 挂载点权限问题 → 日志会有 chmod/chown 报错，再找我处理
+
+------------------------------------------------------------
+2. 部署应用
+------------------------------------------------------------
+kubectl apply -f 01-pm-log-deployment.yaml
+kubectl rollout status -n cce-ts-scyy-qyhgdmx deploy/pm-log
+# 确认建表成功：
+kubectl logs -n cce-ts-scyy-qyhgdmx deploy/pm-log | grep -E "初始化|启动"
+
+------------------------------------------------------------
+3. 批量开户（23 人）
+------------------------------------------------------------
+按仓库根目录《开户SQL_跳板机执行_勿提交.txt》执行
+（heredoc 整段粘贴到跳板机，预期 23 行 INSERT 0 1）
+
+------------------------------------------------------------
+4. 配置集群 nginx
+------------------------------------------------------------
+把 02-nginx-snippet.txt 的内容加进 llm-nginx 的 nginx.conf server 块，然后：
+kubectl exec -n cce-ts-scyy-qyhgdmx deploy/llm-nginx -- nginx -t
+kubectl exec -n cce-ts-scyy-qyhgdmx deploy/llm-nginx -- nginx -s reload
+
+------------------------------------------------------------
+5. 验证
+------------------------------------------------------------
+# 集群内直连：
+kubectl exec -n cce-ts-scyy-qyhgdmx deploy/pm-log -- wget -q -O- http://localhost:3000/api/health
+# 浏览器：
+http://test-cims.chnenergy.com.cn/coalchemllm/log/
+# 用 胡甫船 / PmAgent8350135!#% 登录验证
+
+------------------------------------------------------------
+6. 配置大模型（可选，部署后随时可配）
+------------------------------------------------------------
+用 director 账号登录 → 【系统设置 → 系统 AI 服务】：
+  通义千问槽位填内网网关：
+    Base URL: https://gateway.ceic.com/v1
+    模型:     deepseek-v4-flash
+    API Key:  <申请到的网关 Key>
+保存后全员可用（优先级：用户个人Key > 系统Key > 环境变量）。
+网关连通性从集群内测过 TCP 443 已通（2026-09 底端口开通后）。
+
+------------------------------------------------------------
+日常运维
+------------------------------------------------------------
+发版：改代码 → 改 01 的 image tag → ./build-and-push.sh <tag> →
+      kubectl set image -n cce-ts-scyy-qyhgdmx deploy/pm-log pm-log=...:<tag>
+数据：全部在 PG 里，PG 数据在 PVC pvc-llm-benchmark-test 的 pmlog/pgdata 子目录
+重置某账号密码：见开户 txt 末尾

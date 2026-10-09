@@ -34,7 +34,8 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          # 内网集群拉不了 docker.io，用推到平台仓库的副本（tag 与官方一致）
+          image: paas-devops.ceic.com/ceit/ce-coalchemllm-docker/snapshot/postgres:16-alpine
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5432
