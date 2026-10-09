@@ -1,0 +1,96 @@
+# 日志管理系统 PM-Tools-Log 内置 PostgreSQL（测试环境）
+# 集群：cce-ts-scyy-ccecluster  命名空间：cce-ts-scyy-qyhgdmx
+#
+# 说明：
+#   - 该系统必须要 PostgreSQL（不能用达梦，后端绑定 PG 协议+语法），
+#     测试环境无现成 PG 服务，故在集群内自建单实例
+#   - 数据落共享 PVC pvc-llm-benchmark-test（csi-nas RWX），subPath pmlog/pgdata 隔离
+#   - PGDATA 显式指向挂载点下的 pgdata 子目录（NAS 挂载点自带 lost+found，
+#     PG 要求数据目录为空，直接用挂载点会初始化失败）
+#   - postgres:16-alpine 有官方 arm64 镜像
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pm-log-postgres
+  namespace: cce-ts-scyy-qyhgdmx
+  labels:
+    app: pm-log-postgres
+spec:
+  # 数据库必须单副本 + Recreate：多实例写同一数据目录会损坏数据
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: pm-log-postgres
+  template:
+    metadata:
+      labels:
+        app: pm-log-postgres
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRES_USER
+              value: logadmin
+            # TODO: 如需改密码，01-pm-log-deployment.yaml 的 DB_PASSWORD 必须同步改
+            - name: POSTGRES_PASSWORD
+              value: 'PmLog@2026Db!Cce'
+            - name: POSTGRES_DB
+              value: logdb
+            # 见文件头说明：指向挂载点内子目录
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: TZ
+              value: Asia/Shanghai
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          livenessProbe:
+            exec:
+              command: ['pg_isready', '-U', 'logadmin', '-d', 'logdb']
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            exec:
+              command: ['pg_isready', '-U', 'logadmin', '-d', 'logdb']
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - name: pg-data
+              mountPath: /var/lib/postgresql/data
+              subPath: pmlog/pgdata
+      volumes:
+        - name: pg-data
+          persistentVolumeClaim:
+            claimName: pvc-llm-benchmark-test
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pm-log-pg-service
+  namespace: cce-ts-scyy-qyhgdmx
+  labels:
+    app: pm-log-postgres
+spec:
+  type: ClusterIP
+  selector:
+    app: pm-log-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+      protocol: TCP

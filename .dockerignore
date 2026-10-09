@@ -1,0 +1,9 @@
+.git
+node_modules
+**/node_modules
+**/dist
+docs
+articles
+*.log
+.DS_Store
+开户SQL_跳板机执行_勿提交.txt

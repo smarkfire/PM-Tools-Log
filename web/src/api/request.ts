@@ -4,8 +4,11 @@
 import axios from 'axios';
 import { ElMessage } from 'element-plus';
 
+// 子路径部署：BASE_URL 来自 vite base（如 /coalchemllm/log/），API 走同前缀
+const BASE = import.meta.env.BASE_URL;
+
 const request = axios.create({
-  baseURL: '/api',
+  baseURL: `${BASE}api`,
   timeout: 120000, // AI 接口可能较慢
 });
 
@@ -32,8 +35,9 @@ request.interceptors.response.use(
     if (error.response?.status === 401) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
+      const loginPath = `${BASE}login`;
+      if (window.location.pathname !== loginPath) {
+        window.location.href = loginPath;
       }
       ElMessage.error('登录已过期，请重新登录');
     } else {

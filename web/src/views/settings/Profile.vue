@@ -248,7 +248,7 @@ async function handleChangePassword() {
     });
     ElMessage.success('密码修改成功，请重新登录');
     userStore.logout();
-    window.location.href = '/login';
+    window.location.href = `${import.meta.env.BASE_URL}login`;
   } finally {
     changing.value = false;
   }

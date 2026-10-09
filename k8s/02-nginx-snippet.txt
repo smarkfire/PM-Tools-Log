@@ -1,0 +1,34 @@
+# ============================================================
+# 日志管理系统 PM-Tools-Log —— 集群内 nginx 网关配置片段
+# 加到 llm-nginx 的 nginx.conf 的 server 块中（和 query_agent、pmAgent 并列），
+# 改完后 reload：
+#   kubectl exec -n cce-ts-scyy-qyhgdmx deploy/llm-nginx -- nginx -s reload
+#
+# 访问：http://test-cims.chnenergy.com.cn/coalchemllm/log/
+# 链路：总代剥 /coalchemllm → 集群 nginx 收到 /log/... → 本片段转发到
+#       pm-log-service:3000（proxy_pass 带末尾斜杠 = 剥掉 /log/ 前缀，
+#       后端在根路径提供服务，前端构建时已按 /coalchemllm/log/ 生成资源路径）
+#
+# 注意：/log/ 这段必须放在通配 location / 之前/同级精确匹配之后，
+#       nginx 最长前缀匹配规则下与 /query_agent/ 等互不冲突
+# ============================================================
+
+# 不带斜杠访问时跳转到带斜杠的规范路径（跳转到浏览器完整路径，含总代前缀）
+location = /log {
+    return 301 /coalchemllm/log/;
+}
+
+# 应用主体（前端静态资源 + /api 后端接口同端口）
+location /log/ {
+    proxy_pass http://pm-log-service.cce-ts-scyy-qyhgdmx.svc.cluster.local:3000/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    client_max_body_size 50m;
+    # AI 接口（日志优化/报告生成/AI对话）响应慢，超时放大
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}

@@ -1,0 +1,122 @@
+# 日志管理系统 PM-Tools-Log Deployment（测试环境）
+# 集群：cce-ts-scyy-ccecluster  命名空间：cce-ts-scyy-qyhgdmx
+# Node.js(Express) + Vue3 单容器应用，容器端口 3000（后端 API + 前端静态资源同端口）。
+#
+# 前置条件：
+#   - 镜像已由 build-and-push.sh 推送（linux/arm64）
+#   - k8s/00-postgres.yaml 已部署且 pm-log-postgres Pod Running
+#   - 首次启动自动建表（initDb 幂等）；开户 SQL 见仓库根目录
+#     开户SQL_跳板机执行_勿提交.txt（不入库）
+#
+# 访问链路：
+#   浏览器 test-cims.chnenergy.com.cn/coalchemllm/log/
+#     → 总代剥 /coalchemllm → 集群 nginx(llm-nginx) location /log/
+#     → 本 Service :3000（nginx 配置片段见 k8s/02-nginx-snippet.txt）
+#
+# ⚠️ nodeSelector 必须是 arm64（测试环境节点为 ARM）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pm-log
+  namespace: cce-ts-scyy-qyhgdmx
+  labels:
+    app: pm-log
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  progressDeadlineSeconds: 600
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: pm-log
+  template:
+    metadata:
+      labels:
+        app: pm-log
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: pm-log
+          image: paas-devops.ceic.com/ceit/ce-coalchemllm-docker/snapshot/pm-log:0.1.0
+          # 同 tag 覆盖推送：必须 Always，否则节点缓存旧镜像导致修复不生效
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3000
+              protocol: TCP
+          env:
+            # ---- 数据库（k8s/00-postgres.yaml 的 Service）----
+            - name: DB_HOST
+              value: pm-log-pg-service
+            - name: DB_PORT
+              value: '5432'
+            - name: DB_USER
+              value: logadmin
+            - name: DB_PASSWORD
+              value: 'PmLog@2026Db!Cce'
+            - name: DB_NAME
+              value: logdb
+            # 集群内自建 PG 未开 SSL，必须显式 false（代码默认非 localhost 强制 SSL）
+            - name: DB_SSL
+              value: 'false'
+            # ---- JWT ----
+            # TODO: 建议后续迁移到 Secret + secretKeyRef
+            - name: JWT_SECRET
+              value: 'PmLog-JWT-cce-ts-scyy-2026-f7a3c91e'
+            # ---- 内网大模型网关（OpenAI 兼容）----
+            # 复用"通义千问"槽位指向内网网关；Key 不写在 yaml 里，
+            # 部署后由项目总监在【系统设置 → 系统 AI 服务】页面配置，
+            # 或取消注释下面 QWEN_API_KEY
+            - name: QWEN_BASE_URL
+              value: 'https://gateway.ceic.com/v1'
+            - name: QWEN_MODEL
+              value: deepseek-v4-flash
+            # - name: QWEN_API_KEY
+            #   value: 'sk-填入网关Key'
+            - name: AI_TIMEOUT_MS
+              value: '110000'
+            - name: TZ
+              value: Asia/Shanghai
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            timeoutSeconds: 3
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 5
+            timeoutSeconds: 3
+            periodSeconds: 5
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pm-log-service
+  namespace: cce-ts-scyy-qyhgdmx
+  labels:
+    app: pm-log
+spec:
+  type: ClusterIP
+  selector:
+    app: pm-log
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+      protocol: TCP

@@ -397,22 +397,25 @@ async function initDb() {
   }
   console.log(`系统配置已初始化（${CONFIG_SEEDS.length} 项）`);
 
-  // 演示数据：仅首次（无用户）时插入
-  const cntRes = await query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM users');
-  if (cntRes.rows[0].cnt === 0) {
-    await query(DEMO_SEED_SQL);
-    console.log('演示数据已初始化（8 个演示账号，密码 PmLog@2026!Secure）');
-  } else {
-    console.log(`数据库已有 ${cntRes.rows[0].cnt} 个用户，跳过演示数据`);
-  }
+  // 演示数据：默认关闭（内网生产部署不插入演示账号），SEED_DEMO=true 时启用
+  if (process.env.SEED_DEMO === 'true') {
+    // 仅首次（无用户）时插入
+    const cntRes = await query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM users');
+    if (cntRes.rows[0].cnt === 0) {
+      await query(DEMO_SEED_SQL);
+      console.log('演示数据已初始化（8 个演示账号，密码 PmLog@2026!Secure）');
+    } else {
+      console.log(`数据库已有 ${cntRes.rows[0].cnt} 个用户，跳过演示数据`);
+    }
 
-  // 幂等同步演示账号密码（保证部署后密码与代码一致，即使账号已存在）
-  const DEMO_USERNAMES = ['director1', 'pm1', 'pm2', 'leader1', 'leader2', 'member1', 'member2', 'member3'];
-  const syncRes = await query(
-    `UPDATE users SET password_hash = $1::varchar, updated_at = NOW() WHERE username = ANY($2::varchar[])`,
-    ['$2a$10$1BL5GhWamsts6jroKlTMIOkSI8vu5mKZN8EMHGTqhqOAguJCYPWxW', DEMO_USERNAMES]
-  );
-  console.log(`演示账号密码已同步（影响 ${syncRes.rowCount} 行）`);
+    // 幂等同步演示账号密码（保证部署后密码与代码一致，即使账号已存在）
+    const DEMO_USERNAMES = ['director1', 'pm1', 'pm2', 'leader1', 'leader2', 'member1', 'member2', 'member3'];
+    const syncRes = await query(
+      `UPDATE users SET password_hash = $1::varchar, updated_at = NOW() WHERE username = ANY($2::varchar[])`,
+      ['$2a$10$1BL5GhWamsts6jroKlTMIOkSI8vu5mKZN8EMHGTqhqOAguJCYPWxW', DEMO_USERNAMES]
+    );
+    console.log(`演示账号密码已同步（影响 ${syncRes.rowCount} 行）`);
+  }
 
   const res = await query('SELECT COUNT(*)::int AS cnt FROM users');
   console.log(`当前用户数: ${res.rows[0].cnt}`);
