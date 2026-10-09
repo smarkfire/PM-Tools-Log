@@ -41,7 +41,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: pm-log
-          image: paas-devops.ceic.com/ceit/ce-coalchemllm-docker/snapshot/pm-log:0.1.0
+          image: paas-devops.ceic.com/ceit/ce-coalchemllm-docker/snapshot/pm-log:0.1.1
           # 同 tag 覆盖推送：必须 Always，否则节点缓存旧镜像导致修复不生效
           imagePullPolicy: Always
           ports:
@@ -66,6 +66,10 @@ spec:
             # TODO: 建议后续迁移到 Secret + secretKeyRef
             - name: JWT_SECRET
               value: 'PmLog-JWT-cce-ts-scyy-2026-f7a3c91e'
+            # 关闭公开注册：账号由管理员批量开通（开户SQL_跳板机执行_勿提交.txt），
+            # 防止内网任何人自行注册进入系统
+            - name: ALLOW_REGISTER
+              value: 'false'
             # ---- 内网大模型网关（OpenAI 兼容）----
             # 复用"通义千问"槽位指向内网网关；Key 不写在 yaml 里，
             # 部署后由项目总监在【系统设置 → 系统 AI 服务】页面配置，

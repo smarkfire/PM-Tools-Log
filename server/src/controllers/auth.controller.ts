@@ -10,17 +10,36 @@ import { success, fail } from '../utils/response';
 import { AuthUser, GlobalRole } from '../types';
 
 /**
+ * 密码强度校验：至少 12 位，含大小写字母、数字、特殊符号
+ * 返回错误信息；通过则返回 null
+ */
+function checkPasswordStrength(password: string): string | null {
+  if (password.length < 12) return '密码长度至少12位';
+  if (!/[a-z]/.test(password)) return '密码必须包含小写字母';
+  if (!/[A-Z]/.test(password)) return '密码必须包含大写字母';
+  if (!/[0-9]/.test(password)) return '密码必须包含数字';
+  if (!/[^a-zA-Z0-9]/.test(password)) return '密码必须包含特殊符号';
+  return null;
+}
+
+/**
  * 用户注册
  * POST /api/auth/register
  */
 export async function register(req: Request, res: Response) {
+  // 内网部署：账号由管理员批量开通，ALLOW_REGISTER=false 关闭公开注册
+  if (process.env.ALLOW_REGISTER === 'false') {
+    res.status(403).json(fail('已关闭公开注册，请联系管理员开通账号', 403));
+    return;
+  }
   const { username, email, password, displayName } = req.body || {};
   if (!username || !email || !password) {
     res.status(400).json(fail('用户名、邮箱和密码为必填项'));
     return;
   }
-  if (password.length < 6) {
-    res.status(400).json(fail('密码长度至少6位'));
+  const pwdErr = checkPasswordStrength(password);
+  if (pwdErr) {
+    res.status(400).json(fail(pwdErr));
     return;
   }
 
@@ -138,8 +157,9 @@ export async function changePassword(req: Request, res: Response) {
     res.status(400).json(fail('旧密码和新密码为必填项'));
     return;
   }
-  if (newPassword.length < 6) {
-    res.status(400).json(fail('新密码长度至少6位'));
+  const pwdErr = checkPasswordStrength(newPassword);
+  if (pwdErr) {
+    res.status(400).json(fail(pwdErr));
     return;
   }
   const user = await queryOne<{ password_hash: string }>(

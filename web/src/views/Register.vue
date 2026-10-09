@@ -23,7 +23,7 @@
           <el-input
             v-model="form.password"
             type="password"
-            placeholder="密码（至少6位）"
+            placeholder="密码（至少12位，含大小写+数字+符号）"
             show-password
             :prefix-icon="Lock"
           />
@@ -89,7 +89,11 @@ const rules = {
   ],
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
-    { min: 6, message: '密码长度至少6位', trigger: 'blur' },
+    {
+      pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^a-zA-Z0-9]).{12,}$/,
+      message: '密码至少12位，需含大小写字母、数字和特殊符号',
+      trigger: 'blur',
+    },
   ],
   confirmPassword: [
     {

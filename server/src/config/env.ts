@@ -63,3 +63,8 @@ export function dbNeedsSSL(): boolean {
   const host = env.db.url ? parseHost(env.db.url) : env.db.host;
   return !!host && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
 }
+
+// 生产环境禁止使用默认 JWT 密钥：默认密钥已公开在源码里，不拦截则任何人可伪造登录态
+if (env.nodeEnv === 'production' && env.jwt.secret === 'default-jwt-secret') {
+  throw new Error('[安全] 生产环境必须配置 JWT_SECRET 环境变量，禁止使用默认密钥');
+}

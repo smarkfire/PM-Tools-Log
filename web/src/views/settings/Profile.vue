@@ -142,7 +142,11 @@ const pwdRules = {
   oldPassword: [{ required: true, message: '请输入旧密码', trigger: 'blur' }],
   newPassword: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
-    { min: 6, message: '密码长度至少6位', trigger: 'blur' },
+    {
+      pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^a-zA-Z0-9]).{12,}$/,
+      message: '密码至少12位，需含大小写字母、数字和特殊符号',
+      trigger: 'blur',
+    },
   ],
   confirmPassword: [
     {
