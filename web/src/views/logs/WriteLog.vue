@@ -177,7 +177,11 @@ const providers = reactive({ qwenConfigured: false, deepseekConfigured: false })
 const aiProvider = ref<'qwen' | 'deepseek'>('qwen');
 const selectedPromptId = ref<number | undefined>(undefined);
 
-const today = new Date().toISOString().slice(0, 10);
+// 本地时区的今天（toISOString 是 UTC，东八区 0-8 点会取到昨天）
+const today = (() => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+})();
 const form = reactive({
   logDate: today,
   projectId: undefined as number | undefined,

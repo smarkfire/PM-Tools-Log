@@ -4,8 +4,13 @@
  * - 云部署（Vercel + Supabase）：DATABASE_URL 连接串，自动启用 SSL
  * - Serverless 环境使用小连接池 + 短空闲超时，并针对冻结后失效连接做一次重试
  */
-import { Pool, QueryResult, QueryResultRow } from 'pg';
+import { Pool, QueryResult, QueryResultRow, types } from 'pg';
 import { env, dbNeedsSSL } from './env';
+
+// DATE 类型(oid 1082)按原字符串返回，不转 JS Date：
+// 默认转 Date 后 JSON 序列化为 UTC ISO 串（如 2026-10-12T16:00:00.000Z），
+// 前端直接渲染会显示原始 ISO 串且东八区日期偏移一天
+types.setTypeParser(1082, (v: string) => v);
 
 const useSSL = dbNeedsSSL();
 

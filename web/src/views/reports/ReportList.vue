@@ -240,12 +240,17 @@ const providers = reactive({ qwenConfigured: false, deepseekConfigured: false })
 
 const generateVisible = ref(false);
 const generating = ref(false);
+// 本地时区的今天（toISOString 是 UTC，东八区 0-8 点会取到昨天）
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 const reportType = ref<'weekly' | 'monthly'>('weekly');
 const generateForm = reactive({
   scope: 'personal' as 'personal' | 'project',
   projectId: undefined as number | undefined,
   targetUserId: undefined as number | undefined,
-  date: new Date().toISOString().slice(0, 10),
+  date: localToday(),
   provider: 'qwen',
   promptId: undefined as number | undefined,
 });
@@ -305,7 +310,7 @@ function showGenerateDialog(type: 'weekly' | 'monthly') {
   generateForm.scope = 'personal';
   generateForm.projectId = undefined;
   generateForm.targetUserId = undefined;
-  generateForm.date = new Date().toISOString().slice(0, 10);
+  generateForm.date = localToday();
   if (!providers.qwenConfigured && providers.deepseekConfigured) {
     generateForm.provider = 'deepseek';
   } else {
