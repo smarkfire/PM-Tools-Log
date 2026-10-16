@@ -12,7 +12,12 @@
           <el-descriptions :column="1" border>
             <el-descriptions-item label="姓名">{{ userInfo?.displayName }}</el-descriptions-item>
             <el-descriptions-item label="用户名">{{ userInfo?.username }}</el-descriptions-item>
-            <el-descriptions-item label="邮箱">{{ userInfo?.email }}</el-descriptions-item>
+            <el-descriptions-item label="邮箱">
+              <span class="email-text">{{ userInfo?.email }}</span>
+              <el-button link type="primary" size="small" style="margin-left: 8px" @click="showEmailDialog">
+                修改
+              </el-button>
+            </el-descriptions-item>
             <el-descriptions-item label="全局角色">
               <el-tag type="primary" size="small">{{ userStore.roleLabel }}</el-tag>
             </el-descriptions-item>
@@ -105,6 +110,9 @@
             </el-form-item>
             <el-form-item label="新密码" prop="newPassword">
               <el-input v-model="pwdForm.newPassword" type="password" show-password />
+              <div class="pwd-strength-tip">
+                需 8~64 位，且至少包含大写字母、小写字母、数字、特殊字符中的三类
+              </div>
             </el-form-item>
             <el-form-item label="确认密码" prop="confirmPassword">
               <el-input v-model="pwdForm.confirmPassword" type="password" show-password />
@@ -118,6 +126,19 @@
         </el-card>
       </el-col>
     </el-row>
+
+    <!-- 修改邮箱对话框 -->
+    <el-dialog v-model="emailVisible" title="修改邮箱" width="420px">
+      <el-form label-width="70px">
+        <el-form-item label="新邮箱">
+          <el-input v-model="emailForm.email" placeholder="请输入新邮箱" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="emailVisible = false">取消</el-button>
+        <el-button type="primary" :loading="emailSaving" @click="saveEmail">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -237,6 +258,33 @@ function tagType(role: string) {
   return map[role] || 'info';
 }
 
+// ==================== 修改邮箱 ====================
+const emailVisible = ref(false);
+const emailSaving = ref(false);
+const emailForm = reactive({ email: '' });
+
+function showEmailDialog() {
+  emailForm.email = userInfo.value?.email || '';
+  emailVisible.value = true;
+}
+
+async function saveEmail() {
+  if (!emailForm.email.trim()) {
+    ElMessage.warning('邮箱不能为空');
+    return;
+  }
+  emailSaving.value = true;
+  try {
+    await authApi.updateProfile({ email: emailForm.email.trim() });
+    ElMessage.success('邮箱修改成功');
+    emailVisible.value = false;
+    // 刷新用户信息以显示新邮箱
+    await userStore.fetchUserInfo();
+  } finally {
+    emailSaving.value = false;
+  }
+}
+
 function formatTime(t?: string) {
   if (!t) return '-';
   return new Date(t).toLocaleString('zh-CN', { hour12: false });
@@ -267,12 +315,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.card-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
 .ai-config-card {
   margin-bottom: 16px;
 }
@@ -280,14 +322,14 @@ onMounted(() => {
 .key-source {
   margin-top: 6px;
   font-size: 12px;
-  color: #909399;
+  color: var(--text-secondary);
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
 .key-meta {
-  color: #c0c4cc;
+  color: var(--text-placeholder);
 }
 
 .ai-actions {
@@ -298,7 +340,7 @@ onMounted(() => {
 .section-title {
   font-weight: 600;
   margin: 20px 0 12px;
-  color: #303133;
+  color: var(--text-primary);
 }
 
 .membership-list {
@@ -312,18 +354,27 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  background: #f8f9fb;
-  border-radius: 8px;
+  background: var(--fill-light);
+  border-radius: var(--radius-lg);
 }
 
 .m-project {
   font-size: 14px;
   font-weight: 500;
-  color: #303133;
+  color: var(--text-primary);
 }
 
 .m-group {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-secondary);
+}
+
+/* 密码强度提示 */
+.pwd-strength-tip {
+  width: 100%;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
 }
 </style>

@@ -25,6 +25,7 @@ export const authApi = {
   me: () => request.get<UserInfo>('/auth/me'),
   changePassword: (data: { oldPassword: string; newPassword: string }) =>
     request.put('/auth/password', data),
+  updateProfile: (data: { email: string }) => request.put('/auth/profile', data),
 };
 
 // ==================== 用户 ====================
@@ -41,10 +42,15 @@ export const projectApi = {
   create: (data: { name: string; description?: string; startDate?: string; endDate?: string }) =>
     request.post('/projects', data),
   update: (id: number, data: Partial<Project>) => request.put(`/projects/${id}`, data),
-  addMember: (projectId: number, data: { userId: number; projectRole: string; groupId?: number }) =>
-    request.post(`/projects/${projectId}/members`, data),
-  updateMember: (projectId: number, memberUserId: number, data: { projectRole?: string; groupId?: number }) =>
-    request.put(`/projects/${projectId}/members/${memberUserId}`, data),
+  addMember: (
+    projectId: number,
+    data: { userId: number; projectRole: string; groupId?: number; groupIds?: number[] }
+  ) => request.post(`/projects/${projectId}/members`, data),
+  updateMember: (
+    projectId: number,
+    memberUserId: number,
+    data: { projectRole?: string; groupId?: number; groupIds?: number[] }
+  ) => request.put(`/projects/${projectId}/members/${memberUserId}`, data),
   removeMember: (projectId: number, memberUserId: number) =>
     request.delete(`/projects/${projectId}/members/${memberUserId}`),
   createGroup: (projectId: number, data: { name: string; leaderId?: number }) =>
@@ -75,6 +81,8 @@ export const logApi = {
     optimizedContent?: string;
     aiProvider?: string;
     hours?: number;
+    /** 涉及的小组标记（每组含投入工时，未填时后端按总工时均摊） */
+    groups?: { groupId: number; hours?: number | null }[];
   }) => request.post('/logs', data),
   remove: (id: number) => request.delete(`/logs/${id}`),
   optimize: (data: { content: string; provider: string; promptId?: number }) =>
@@ -91,13 +99,103 @@ export const reportApi = {
     targetUserId?: number;
     projectId?: number;
     date?: string;
+    startDate?: string;
+    endDate?: string;
     provider?: string;
     promptId?: number;
+    /** 项目报告呈现方式：group=按小组分组（默认），flat=汇总平铺 */
+    groupBy?: 'group' | 'flat';
   }) => request.post<Report>('/reports/generate', data),
   list: (params: { type?: string; scope?: string; projectId?: number; page?: number; pageSize?: number }) =>
     request.get<{ list: Report[]; total: number }>('/reports', { params }),
   detail: (id: number) => request.get<Report>(`/reports/${id}`),
+  update: (id: number, data: { content: string }) => request.put(`/reports/${id}`, data),
   remove: (id: number) => request.delete(`/reports/${id}`),
+};
+
+// ==================== 修改审批（日志/报告跨周修改） ====================
+export interface EditApproval {
+  id: number;
+  user_id: number;
+  user_name?: string;
+  username?: string;
+  target_type: 'log' | 'report';
+  target_id: number;
+  target_summary?: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | 'used';
+  approve_note?: string;
+  approver_id?: number;
+  approved_at?: string;
+  created_at: string;
+}
+
+export const approvalApi = {
+  create: (data: { targetType: 'log' | 'report'; targetId: number; reason: string }) =>
+    request.post('/approvals', data),
+  mine: () => request.get<EditApproval[]>('/approvals/mine'),
+  pending: () => request.get<EditApproval[]>('/approvals/pending'),
+  handle: (id: number, data: { approved: boolean; note?: string }) =>
+    request.put(`/approvals/${id}`, data),
+};
+
+// ==================== 用户反馈 ====================
+export interface Feedback {
+  id: number;
+  user_id: number;
+  user_name?: string;
+  username?: string;
+  content: string;
+  contact?: string;
+  status: 'pending' | 'processed';
+  admin_reply?: string;
+  created_at: string;
+}
+
+export const feedbackApi = {
+  create: (data: { content: string; contact?: string }) => request.post('/feedback', data),
+  mine: () => request.get<Feedback[]>('/feedback/mine'),
+  adminList: (params?: { status?: string }) =>
+    request.get<Feedback[]>('/admin/feedback', { params }),
+  adminReply: (id: number, data: { adminReply?: string; status?: string }) =>
+    request.put(`/admin/feedback/${id}`, data),
+};
+
+// ==================== 版本管理 ====================
+export interface AppVersion {
+  id: number;
+  version: string;
+  title: string;
+  description: string;
+  released_at: string;
+}
+
+export const versionApi = {
+  list: () => request.get<AppVersion[]>('/versions'),
+  adminList: () => request.get<AppVersion[]>('/admin/versions'),
+  release: (data: { version: string; title: string; description: string }) =>
+    request.post('/admin/versions', data),
+  remove: (id: number) => request.delete(`/admin/versions/${id}`),
+};
+
+// ==================== 收件箱通知 ====================
+export interface Notification {
+  id: number;
+  user_id: number;
+  title: string;
+  content: string;
+  type: string;
+  link?: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+export const notificationApi = {
+  list: (params: { page?: number; pageSize?: number }) =>
+    request.get<{ list: Notification[]; total: number }>('/notifications', { params }),
+  unreadCount: () => request.get<{ count: number }>('/notifications/unread-count'),
+  markRead: (id: number) => request.put(`/notifications/${id}/read`),
+  markAllRead: () => request.put('/notifications/read-all'),
 };
 
 // ==================== 提示词 ====================
@@ -143,16 +241,8 @@ export interface AdminConfig {
   deepseek_api_key__set: boolean;
   deepseek_base_url: string;
   deepseek_model: string;
-  // 菜单开关
-  menu_logs_write: string;
-  menu_logs: string;
-  menu_logs_all: string;
-  menu_projects: string;
-  menu_reports: string;
-  menu_chat: string;
-  menu_prompts: string;
-  menu_users: string;
-  menu_ai_settings: string;
+  // 按角色的菜单可见性（JSON 字符串）
+  role_menus?: string;
   [key: string]: string | boolean;
 }
 
@@ -192,7 +282,15 @@ export interface MenuVisibility {
   prompts: boolean;
   users: boolean;
   aiSettings: boolean;
+  /** 以下菜单支持按角色配置可见性（默认可见） */
+  dashboard?: boolean;
+  inbox?: boolean;
+  approvals?: boolean;
+  feedback?: boolean;
 }
+
+/** 角色菜单可见性配置：角色 → 菜单开关 */
+export type RoleMenuConfig = Record<string, Record<string, boolean>>;
 
 export const configApi = {
   menus: () => request.get<{ menus: MenuVisibility }>('/config/menus'),

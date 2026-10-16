@@ -1,8 +1,12 @@
 <template>
   <div class="page-container">
     <div class="page-header">
-      <div class="page-title">填写日志</div>
-      <div class="page-desc">记录今日工作，支持通义千问 / DeepSeek AI 优化</div>
+      <div class="page-title">{{ isEdit ? `编辑日志（${form.logDate}）` : '填写日志' }}</div>
+      <div class="page-desc">
+        {{ isEdit
+          ? '修改已有日志并保存；超过本周的修改需上级审批通过后才可提交'
+          : '可填写本周任意一天的工作日志，支持通义千问 / DeepSeek AI 优化' }}
+      </div>
     </div>
 
     <el-row :gutter="16">
@@ -21,14 +25,20 @@
                     type="date"
                     value-format="YYYY-MM-DD"
                     placeholder="选择日期"
-                    :disabled-date="(d: Date) => d.getTime() > Date.now()"
+                    :disabled="isEdit"
+                    :disabled-date="disableOutOfRangeDate"
                     style="width: 100%"
                   />
                 </el-form-item>
               </el-col>
               <el-col :xs="24" :sm="12">
-                <el-form-item label="所属项目">
-                  <el-select v-model="form.projectId" placeholder="选择项目（可选）" clearable style="width: 100%">
+                <el-form-item label="所属项目" required>
+                  <el-select
+                    v-model="form.projectId"
+                    placeholder="请选择项目（必填）"
+                    :clearable="false"
+                    style="width: 100%"
+                  >
                     <el-option
                       v-for="p in projects"
                       :key="p.id"
@@ -47,6 +57,46 @@
                     :step="0.5"
                     style="width: 100%"
                   />
+                </el-form-item>
+              </el-col>
+              <el-col v-if="form.projectId && projectGroups.length" :span="24">
+                <el-form-item label="涉及小组（可多选，工时按组分配）">
+                  <el-select
+                    v-model="groupSelection"
+                    multiple
+                    collapse-tags
+                    collapse-tags-tooltip
+                    clearable
+                    placeholder="选择本篇日志涉及的小组（可选）"
+                    style="width: 100%"
+                  >
+                    <el-option v-for="g in projectGroups" :key="g.id" :label="g.name" :value="g.id" />
+                  </el-select>
+                  <div v-if="groupSelection.length" class="group-hours-list">
+                    <div v-for="gid in groupSelection" :key="gid" class="group-hours-row">
+                      <span class="group-hours-name">{{ groupNameOf(gid) }}</span>
+                      <el-input-number
+                        v-model="groupHoursMap[gid]"
+                        :min="0"
+                        :max="24"
+                        :step="0.5"
+                        size="small"
+                        controls-position="right"
+                      />
+                      <span class="group-hours-unit">h</span>
+                    </div>
+                    <div
+                      class="group-hours-tip"
+                      :class="{ 'group-hours-exceed': groupHoursExceeded }"
+                    >
+                      <template v-if="groupHoursExceeded">
+                        各小组工时之和（{{ groupHoursSum }}h）已超过当天总工时（{{ form.hours ?? 0 }}h），请调整
+                      </template>
+                      <template v-else>
+                        默认按总工时均摊到各组，可按实际投入修改；已分配 {{ groupHoursSum }}h / {{ form.hours ?? 0 }}h
+                      </template>
+                    </div>
+                  </div>
                 </el-form-item>
               </el-col>
             </el-row>
@@ -147,7 +197,7 @@
             size="large"
             style="width: 100%"
             :loading="saving"
-            :disabled="!form.content?.trim()"
+            :disabled="!form.content?.trim() || !form.projectId || groupHoursExceeded"
             @click="handleSave"
           >
             <el-icon><Check /></el-icon>
@@ -163,10 +213,12 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
-import { ElMessage } from 'element-plus';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { logApi, projectApi, promptApi, chatApi } from '../../api';
 import { useUserStore } from '../../stores/user';
+import { currentWeekMonday, formatDate } from '../../utils/date';
 import type { Project, UserPrompt } from '../../types';
 
 const userStore = useUserStore();
@@ -177,13 +229,25 @@ const providers = reactive({ qwenConfigured: false, deepseekConfigured: false })
 const aiProvider = ref<'qwen' | 'deepseek'>('qwen');
 const selectedPromptId = ref<number | undefined>(undefined);
 
-// 本地时区的今天（toISOString 是 UTC，东八区 0-8 点会取到昨天）
-const today = (() => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-})();
+const today = formatDate(new Date());
+const route = useRoute();
+const router = useRouter();
+
+// 编辑模式：?date=YYYY-MM-DD 时加载当天已有日志
+const editDate = computed(() => (route.query.date as string) || '');
+const isEdit = computed(() => !!editDate.value);
+
+// 可填写日期范围：本周一 ~ 本周日（编辑模式日期锁定为原日志日期）
+const weekMonday = currentWeekMonday();
+const mondayTime = new Date(weekMonday + 'T00:00:00').getTime();
+const sundayTime = mondayTime + 6 * 24 * 3600 * 1000;
+function disableOutOfRangeDate(d: Date): boolean {
+  const t = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return t < mondayTime || t > sundayTime;
+}
+
 const form = reactive({
-  logDate: today,
+  logDate: editDate.value || today,
   projectId: undefined as number | undefined,
   hours: 8,
   content: '',
@@ -193,6 +257,56 @@ const form = reactive({
 const optimizedContent = ref('');
 const optimizing = ref(false);
 const saving = ref(false);
+
+// ===== 跨组协作：涉及小组多选 + 各组投入工时 =====
+const groupSelection = ref<number[]>([]);
+const groupHoursMap = reactive<Record<number, number | undefined>>({});
+
+// 当前所选项目下的小组（需为项目成员才可标记，由后端校验）
+const projectGroups = computed(() => {
+  const p = projects.value.find((item) => item.id === form.projectId);
+  return p?.groups || [];
+});
+
+function groupNameOf(gid: number): string {
+  return projectGroups.value.find((g) => g.id === gid)?.name || `小组#${gid}`;
+}
+
+// 切换项目时清空小组选择
+watch(
+  () => form.projectId,
+  () => {
+    groupSelection.value = [];
+    Object.keys(groupHoursMap).forEach((k) => delete groupHoursMap[Number(k)]);
+  }
+);
+
+// 新增勾选小组时按总工时均摊预填（已有的不覆盖，可手动修改）
+watch(groupSelection, (ids) => {
+  const n = ids.length;
+  if (!n) return;
+  const even = form.hours != null ? Math.round((form.hours / n) * 10) / 10 : undefined;
+  ids.forEach((id) => {
+    if (groupHoursMap[id] == null) groupHoursMap[id] = even;
+  });
+});
+
+// 各小组工时之和（未填写的按总工时均摊估算，与保存逻辑一致）
+const groupHoursSum = computed(() => {
+  const n = groupSelection.value.length;
+  if (!n) return 0;
+  const even = form.hours != null ? Math.round((form.hours / n) * 10) / 10 : 0;
+  const sum = groupSelection.value.reduce(
+    (s, gid) => s + (groupHoursMap[gid] != null ? (groupHoursMap[gid] as number) : even),
+    0
+  );
+  return Math.round(sum * 10) / 10;
+});
+
+// 校验：各小组工时之和不能大于当天总工时
+const groupHoursExceeded = computed(
+  () => groupSelection.value.length > 0 && groupHoursSum.value > (form.hours ?? 0)
+);
 
 onMounted(async () => {
   const [projectRes, promptRes, providerRes] = await Promise.all([
@@ -206,6 +320,36 @@ onMounted(async () => {
   providers.deepseekConfigured = providerRes.data.deepseekConfigured;
   if (!providers.qwenConfigured && providers.deepseekConfigured) {
     aiProvider.value = 'deepseek';
+  }
+
+  // 编辑模式：加载已有日志内容
+  if (isEdit.value) {
+    const res = await logApi.list({
+      userId: userStore.user?.id,
+      startDate: editDate.value,
+      endDate: editDate.value,
+      page: 1,
+      pageSize: 1,
+    });
+    const existing = res.data.list?.[0];
+    if (existing) {
+      form.logDate = existing.log_date;
+      form.projectId = existing.project_id || undefined;
+      form.hours = existing.hours ?? 8;
+      form.content = existing.content;
+      form.aiProvider = existing.ai_provider || '';
+      optimizedContent.value = existing.optimized_content || '';
+      // 回填已标记的小组与各组工时
+      // nextTick：等 projectId 变化的 watcher（清空小组选择）先执行完毕
+      if (existing.group_marks?.length) {
+        nextTick(() => {
+          groupSelection.value = existing.group_marks!.map((m) => m.groupId);
+          existing.group_marks!.forEach((m) => {
+            groupHoursMap[m.groupId] = m.hours ?? undefined;
+          });
+        });
+      }
+    }
   }
 });
 
@@ -239,17 +383,71 @@ async function copyOptimized() {
 }
 
 async function handleSave() {
+  if (!form.projectId) {
+    ElMessage.warning('请选择所属项目');
+    return;
+  }
+  if (!form.logDate) {
+    ElMessage.warning('请选择日志日期');
+    return;
+  }
+  if (groupHoursExceeded.value) {
+    ElMessage.warning(
+      `各小组工时之和（${groupHoursSum.value}h）不能大于当天总工时（${form.hours ?? 0}h）`
+    );
+    return;
+  }
+  // 未使用 AI 优化时提醒用户确认（防遗忘；不想用 AI 的用户可选择直接保存）
+  if (!optimizedContent.value?.trim()) {
+    let action = 'close';
+    try {
+      await ElMessageBox.confirm(
+        '当前日志尚未使用 AI 优化，保存后将以原始内容存档（可能影响报告生成质量）。建议先使用 AI 优化。',
+        '未使用 AI 优化',
+        {
+          type: 'warning',
+          confirmButtonText: '去优化',
+          cancelButtonText: '不优化，直接保存',
+          distinguishCancelAndClose: true,
+        }
+      );
+      action = 'optimize';
+    } catch (act) {
+      action = String(act); // 'cancel'（不优化直接保存）/ 'close'（关闭弹窗）
+    }
+    if (action === 'optimize') {
+      // 触发 AI 优化并中止本次保存，用户预览优化结果后再自行保存
+      try {
+        await handleOptimize();
+      } catch {
+        // 优化失败（无可用 Key 等），错误提示已由请求层展示
+      }
+      return;
+    }
+    if (action !== 'cancel') {
+      return; // 关闭弹窗视为取消保存
+    }
+  }
   saving.value = true;
   try {
     await logApi.save({
       logDate: form.logDate,
-      projectId: form.projectId || null,
+      projectId: form.projectId,
       content: form.content,
       optimizedContent: optimizedContent.value || undefined,
       aiProvider: form.aiProvider || undefined,
       hours: form.hours,
+      groups: groupSelection.value.map((gid) => ({
+        groupId: gid,
+        hours: groupHoursMap[gid] ?? null,
+      })),
     });
     ElMessage.success('日志保存成功');
+    if (isEdit.value) {
+      // 编辑模式：保存后返回日志列表
+      router.push('/logs');
+      return;
+    }
     form.content = '';
     optimizedContent.value = '';
   } finally {
@@ -287,7 +485,7 @@ async function handleSave() {
 }
 
 .optimize-result {
-  border-top: 1px dashed #e4e7ed;
+  border-top: 1px dashed var(--border-light);
   padding-top: 12px;
 }
 
@@ -296,7 +494,7 @@ async function handleSave() {
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
-  color: #606266;
+  color: var(--text-regular);
   margin-bottom: 8px;
 }
 
@@ -306,8 +504,45 @@ async function handleSave() {
 
 .save-card .save-tip {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-secondary);
   text-align: center;
   margin-top: 8px;
+}
+
+/* 跨组协作：各小组工时分配 */
+.group-hours-list {
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: var(--el-fill-color-light);
+  border-radius: var(--radius-base);
+}
+
+.group-hours-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.group-hours-name {
+  flex: 1;
+  font-size: 13px;
+}
+
+.group-hours-unit {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.group-hours-tip {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.group-hours-exceed {
+  color: var(--danger-color);
+  font-weight: 500;
 }
 </style>

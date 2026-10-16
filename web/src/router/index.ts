@@ -80,13 +80,31 @@ const routes: RouteRecordRaw[] = [
         path: 'users',
         name: 'Users',
         component: () => import('../views/settings/UserManagement.vue'),
-        meta: { title: '用户管理', roles: ['director'] },
+        meta: { title: '用户管理', roles: ['director', 'admin'] },
       },
       {
         path: 'admin/settings',
         name: 'AdminSettings',
         component: () => import('../views/settings/AdminSettings.vue'),
-        meta: { title: '系统设置', roles: ['director'] },
+        meta: { title: '系统设置', roles: ['director', 'admin'] },
+      },
+      {
+        path: 'inbox',
+        name: 'Inbox',
+        component: () => import('../views/notifications/Inbox.vue'),
+        meta: { title: '收件箱' },
+      },
+      {
+        path: 'feedback',
+        name: 'Feedback',
+        component: () => import('../views/feedback/Feedback.vue'),
+        meta: { title: '意见反馈' },
+      },
+      {
+        path: 'approvals',
+        name: 'ApprovalCenter',
+        component: () => import('../views/approvals/ApprovalCenter.vue'),
+        meta: { title: '审批中心' },
       },
       {
         path: 'profile',
@@ -109,7 +127,7 @@ const router = createRouter({
 
 // 路由守卫：登录校验 + 角色校验
 router.beforeEach(async (to, _from, next) => {
-  document.title = `${to.meta.title || ''} - 日志管理系统`;
+  document.title = `${to.meta.title || ''} - LogMate 络脉`;
   const userStore = useUserStore();
 
   // 公开页面直接放行

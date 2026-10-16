@@ -2,7 +2,7 @@
   <div class="page-container">
     <div class="page-header">
       <div class="page-title">用户管理</div>
-      <div class="page-desc">管理系统用户的全局角色（仅项目总监可见）</div>
+      <div class="page-desc">管理系统用户的全局角色（项目总监/系统管理员可见）</div>
     </div>
 
     <el-card shadow="never" class="filter-card">
@@ -36,6 +36,7 @@
               @change="(val: string) => handleRoleChange(row, val)"
             >
               <el-option label="项目总监" value="director" />
+              <el-option label="系统管理员" value="admin" />
               <el-option label="项目经理" value="manager" />
               <el-option label="小组长" value="leader" />
               <el-option label="成员" value="member" />
@@ -65,7 +66,7 @@
 
       <!-- 移动端卡片 -->
       <div v-else class="mobile-user-list">
-        <div v-for="u in users" :key="u.id" class="mobile-user-item">
+        <div v-for="u in users" :key="u.id" class="mobile-user-item item-card">
           <div class="user-top">
             <span class="user-name">{{ u.display_name }}</span>
             <el-select
@@ -76,6 +77,7 @@
               @change="(val: string) => handleRoleChange(u, val)"
             >
               <el-option label="项目总监" value="director" />
+              <el-option label="系统管理员" value="admin" />
               <el-option label="项目经理" value="manager" />
               <el-option label="小组长" value="leader" />
               <el-option label="成员" value="member" />
@@ -148,11 +150,6 @@ onMounted(loadUsers);
   flex-wrap: wrap;
 }
 
-.text-muted {
-  color: #c0c4cc;
-  font-size: 12px;
-}
-
 .member-tag {
   margin: 2px 4px 2px 0;
 }
@@ -162,12 +159,6 @@ onMounted(loadUsers);
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.mobile-user-item {
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
-  padding: 12px;
 }
 
 .user-top {
@@ -180,12 +171,12 @@ onMounted(loadUsers);
 .user-name {
   font-size: 15px;
   font-weight: 600;
-  color: #303133;
+  color: var(--text-primary);
 }
 
 .user-sub {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-secondary);
   margin-bottom: 6px;
 }
 

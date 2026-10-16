@@ -75,7 +75,7 @@
 
       <!-- 移动端卡片 -->
       <div v-else class="mobile-report-list">
-        <div v-for="r in reports" :key="r.id" class="mobile-report-item" @click="viewReport(r)">
+        <div v-for="r in reports" :key="r.id" class="mobile-report-item item-card is-clickable" @click="viewReport(r)">
           <div class="report-top">
             <el-tag :type="r.type === 'weekly' ? 'primary' : 'warning'" size="small">
               {{ r.type === 'weekly' ? '周报' : '月报' }}
@@ -146,7 +146,14 @@
           </el-select>
         </el-form-item>
 
-        <el-form-item :label="`基准日期（确定${typeLabel}周期）`">
+        <el-form-item label="周期模式">
+          <el-radio-group v-model="generateForm.periodMode">
+            <el-radio-button value="auto">按{{ typeLabel }}自动推算</el-radio-button>
+            <el-radio-button value="custom">自定义范围</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+
+        <el-form-item v-if="generateForm.periodMode === 'auto'" :label="`基准日期（确定${typeLabel}周期）`">
           <el-date-picker
             v-model="generateForm.date"
             type="date"
@@ -154,6 +161,28 @@
             placeholder="选择周期内的任意日期"
             style="width: 100%"
           />
+        </el-form-item>
+
+        <el-form-item v-else label="日期范围">
+          <el-date-picker
+            v-model="generateForm.customRange"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+            style="width: 100%"
+          />
+        </el-form-item>
+
+        <el-form-item v-if="generateForm.scope === 'project'" label="呈现方式">
+          <el-radio-group v-model="generateForm.groupBy">
+            <el-radio-button value="group">按小组分组</el-radio-button>
+            <el-radio-button value="flat">汇总平铺</el-radio-button>
+          </el-radio-group>
+          <div class="form-tip" v-if="generateForm.groupBy === 'group'">
+            报告将按项目小组分节展示各组工作、投入工时与风险，并列出本期无日志的小组
+          </div>
         </el-form-item>
 
         <el-form-item label="AI 引擎">
@@ -210,7 +239,67 @@
             {{ currentReport.period_start }} ~ {{ currentReport.period_end }}
           </el-descriptions-item>
         </el-descriptions>
-        <div class="report-content markdown-content" v-html="renderedContent"></div>
+        <div class="report-content">
+          <MdPreview :content="currentReport.content" />
+        </div>
+      </template>
+      <template #footer>
+        <el-button
+          v-if="currentReport && currentReport.user_id === userStore.user?.id"
+          type="primary"
+          @click="handleEditReport"
+        >
+          编辑此报告
+        </el-button>
+        <el-button @click="detailVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 编辑报告对话框 -->
+    <el-dialog v-model="editVisible" title="编辑报告内容（Markdown）" :width="isMobile ? '94%' : '860px'" top="4vh">
+      <el-row :gutter="12">
+        <el-col :xs="24" :md="12">
+          <div class="edit-label">编辑（Markdown 格式）</div>
+          <el-input v-model="editForm.content" type="textarea" :rows="18" class="edit-textarea" />
+        </el-col>
+        <el-col :xs="24" :md="12" class="edit-preview-col">
+          <div class="edit-label">预览</div>
+          <div class="edit-preview">
+            <MdPreview :content="editForm.content" />
+          </div>
+        </el-col>
+      </el-row>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button type="primary" :loading="editSaving" @click="saveEdit">保存修改</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 跨周修改申请弹窗 -->
+    <el-dialog v-model="applyVisible" title="申请修改已过期的报告" :width="isMobile ? '92%' : '480px'">
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="该报告已超过本周"
+        description="本周过后修改需经上级领导审批。请填写修改原因提交申请，审批通过后即可修改（仅可修改一次）。"
+        style="margin-bottom: 16px"
+      />
+      <el-form label-position="top">
+        <el-form-item label="修改原因" required>
+          <el-input
+            v-model="applyForm.reason"
+            type="textarea"
+            :rows="4"
+            placeholder="请说明为什么需要修改这份报告"
+            maxlength="500"
+            show-word-limit
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="applyVisible = false">取消</el-button>
+        <el-button type="primary" :loading="applySubmitting" @click="submitApply">提交申请</el-button>
       </template>
     </el-dialog>
   </div>
@@ -219,9 +308,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { reportApi, projectApi, promptApi, chatApi } from '../../api';
+import { reportApi, projectApi, promptApi, chatApi, approvalApi } from '../../api';
 import { useUserStore } from '../../stores/user';
 import { useAppStore } from '../../stores/app';
+import { timestampInCurrentWeek } from '../../utils/date';
+import MdPreview from '../../components/MdPreview.vue';
 import type { Report, Project, UserPrompt, ProjectMember } from '../../types';
 
 const userStore = useUserStore();
@@ -250,7 +341,11 @@ const generateForm = reactive({
   scope: 'personal' as 'personal' | 'project',
   projectId: undefined as number | undefined,
   targetUserId: undefined as number | undefined,
+  periodMode: 'auto' as 'auto' | 'custom',
   date: localToday(),
+  customRange: null as [string, string] | null,
+  /** 项目报告呈现方式：group=按小组分组，flat=汇总平铺 */
+  groupBy: 'group' as 'group' | 'flat',
   provider: 'qwen',
   promptId: undefined as number | undefined,
 });
@@ -270,7 +365,7 @@ const canGenerateProject = computed(() => managedProjects.value.length > 0);
 // 权限范围内成员（可为他人生成个人报告）
 const canGenerateForOthers = computed(() => {
   const role = userStore.user?.role;
-  return role === 'director' || role === 'manager' || role === 'leader';
+  return role === 'director' || role === 'admin' || role === 'manager' || role === 'leader';
 });
 
 const visibleMembers = computed(() => {
@@ -283,26 +378,74 @@ const visibleMembers = computed(() => {
   return [...map.values()];
 });
 
-// 简易 Markdown 渲染（标题/加粗/列表/换行）
-const renderedContent = computed(() => {
-  if (!currentReport.value) return '';
-  let md = currentReport.value.content
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-  md = md
-    .replace(/^### (.+)$/gm, '<h3>$1</h3>')
-    .replace(/^## (.+)$/gm, '<h2>$1</h2>')
-    .replace(/^# (.+)$/gm, '<h2>$1</h2>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/^[-*] (.+)$/gm, '<li>$1</li>')
-    .replace(/\n{2,}/g, '</p><p>')
-    .replace(/\n/g, '<br>');
-  return `<p>${md}</p>`;
-});
-
 function formatTime(t: string) {
   return new Date(t).toLocaleString('zh-CN', { hour12: false });
+}
+
+// ==================== 编辑与跨周审批 ====================
+const editVisible = ref(false);
+const editSaving = ref(false);
+const editForm = reactive({ content: '' });
+
+const applyVisible = ref(false);
+const applySubmitting = ref(false);
+const applyForm = reactive({ reason: '' });
+
+/** 编辑自己生成的报告：本周内直接编辑；跨周需审批（总监除外） */
+function handleEditReport() {
+  if (!currentReport.value) return;
+  if (currentReport.value.user_id !== userStore.user?.id) {
+    ElMessage.warning('只能编辑自己生成的报告');
+    return;
+  }
+  const inWeek =
+    timestampInCurrentWeek(currentReport.value.created_at) || userStore.isDirector;
+  if (!inWeek) {
+    applyForm.reason = '';
+    detailVisible.value = false;
+    applyVisible.value = true;
+    return;
+  }
+  editForm.content = currentReport.value.content;
+  detailVisible.value = false;
+  editVisible.value = true;
+}
+
+async function saveEdit() {
+  if (!editForm.content.trim()) {
+    ElMessage.warning('报告内容不能为空');
+    return;
+  }
+  editSaving.value = true;
+  try {
+    const res = await reportApi.update(currentReport.value!.id, { content: editForm.content });
+    ElMessage.success('报告已更新');
+    editVisible.value = false;
+    currentReport.value = res.data;
+    detailVisible.value = true;
+    loadReports();
+  } finally {
+    editSaving.value = false;
+  }
+}
+
+async function submitApply() {
+  if (!applyForm.reason.trim()) {
+    ElMessage.warning('请填写修改原因');
+    return;
+  }
+  applySubmitting.value = true;
+  try {
+    await approvalApi.create({
+      targetType: 'report',
+      targetId: currentReport.value!.id,
+      reason: applyForm.reason.trim(),
+    });
+    ElMessage.success('申请已提交，等待上级审批');
+    applyVisible.value = false;
+  } finally {
+    applySubmitting.value = false;
+  }
 }
 
 function showGenerateDialog(type: 'weekly' | 'monthly') {
@@ -310,7 +453,10 @@ function showGenerateDialog(type: 'weekly' | 'monthly') {
   generateForm.scope = 'personal';
   generateForm.projectId = undefined;
   generateForm.targetUserId = undefined;
+  generateForm.periodMode = 'auto';
   generateForm.date = localToday();
+  generateForm.customRange = null;
+  generateForm.groupBy = 'group';
   if (!providers.qwenConfigured && providers.deepseekConfigured) {
     generateForm.provider = 'deepseek';
   } else {
@@ -324,6 +470,16 @@ async function handleGenerate() {
     ElMessage.warning('请选择项目');
     return;
   }
+  let startDate: string | undefined;
+  let endDate: string | undefined;
+  if (generateForm.periodMode === 'custom') {
+    if (!generateForm.customRange || !generateForm.customRange[0] || !generateForm.customRange[1]) {
+      ElMessage.warning('请选择自定义日期范围');
+      return;
+    }
+    startDate = generateForm.customRange[0];
+    endDate = generateForm.customRange[1];
+  }
   generating.value = true;
   try {
     const res = await reportApi.generate({
@@ -331,9 +487,12 @@ async function handleGenerate() {
       scope: generateForm.scope,
       targetUserId: generateForm.targetUserId,
       projectId: generateForm.projectId,
-      date: generateForm.date,
+      date: generateForm.periodMode === 'auto' ? generateForm.date : undefined,
+      startDate,
+      endDate,
       provider: generateForm.provider,
       promptId: generateForm.promptId,
+      groupBy: generateForm.scope === 'project' ? generateForm.groupBy : undefined,
     });
     ElMessage.success('报告生成成功');
     generateVisible.value = false;
@@ -397,7 +556,7 @@ onMounted(async () => {
 
 .generate-tip {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-secondary);
   margin-left: 8px;
 }
 
@@ -407,12 +566,6 @@ onMounted(async () => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.pagination-wrap {
-  margin-top: 16px;
-  display: flex;
-  justify-content: flex-end;
 }
 
 .ai-warning {
@@ -426,17 +579,6 @@ onMounted(async () => {
   gap: 10px;
 }
 
-.mobile-report-item {
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
-  padding: 12px;
-  cursor: pointer;
-}
-
-.mobile-report-item:active {
-  background: #f5f7fa;
-}
-
 .report-top {
   display: flex;
   align-items: center;
@@ -447,18 +589,18 @@ onMounted(async () => {
 .report-time {
   margin-left: auto;
   font-size: 12px;
-  color: #c0c4cc;
+  color: var(--text-placeholder);
 }
 
 .report-subject {
   font-size: 15px;
   font-weight: 600;
-  color: #303133;
+  color: var(--text-primary);
 }
 
 .report-period {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-secondary);
   margin-top: 4px;
 }
 
@@ -467,19 +609,55 @@ onMounted(async () => {
   margin-bottom: 16px;
 }
 
+/* 编辑弹窗 */
+.edit-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-regular);
+  margin-bottom: 6px;
+}
+
+.edit-preview-col {
+  margin-top: 0;
+}
+
+@media (max-width: 992px) {
+  .edit-preview-col {
+    margin-top: 12px;
+  }
+}
+
+.edit-preview {
+  border: 1px solid var(--border-lighter);
+  border-radius: var(--radius-base);
+  padding: 12px;
+  height: 420px;
+  overflow-y: auto;
+  background: #fafbfc;
+}
+
 .report-content {
-  background: #fff;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-lighter);
+  border-radius: var(--radius-lg);
   padding: 16px;
   font-size: 14px;
   line-height: 1.8;
   max-height: 60vh;
   overflow-y: auto;
-  color: #303133;
+  color: var(--text-primary);
 }
 
 .report-content :deep(li) {
   margin-left: 20px;
+}
+
+/* 生成对话框提示 */
+.form-tip {
+  width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
 }
 </style>

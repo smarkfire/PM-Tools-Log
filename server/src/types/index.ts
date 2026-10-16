@@ -2,8 +2,8 @@
  * 类型定义
  */
 
-/** 全局角色 */
-export type GlobalRole = 'director' | 'manager' | 'leader' | 'member';
+/** 全局角色（admin 为系统管理员，与项目总监同等系统权限） */
+export type GlobalRole = 'director' | 'admin' | 'manager' | 'leader' | 'member';
 
 /** 项目内角色 */
 export type ProjectRole = 'manager' | 'leader' | 'member';
@@ -16,6 +16,8 @@ export interface DataScope {
   userIds: number[] | null;
   /** 有权访问的项目ID列表（all 时为 null） */
   projectIds: number[] | null;
+  /** 我担任组长的小组ID列表（用于跨组标记日志的可见性判断） */
+  ledGroupIds: number[];
 }
 
 /** 请求中挂载的用户信息 */
