@@ -41,7 +41,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: pm-log
-          image: paas-devops.ceic.com/ceit/ce-coalchemllm-docker/snapshot/pm-log:0.2.1
+          image: paas-devops.ceic.com/ceit/ce-coalchemllm-docker/snapshot/pm-log:0.3.0
           # 同 tag 覆盖推送：必须 Always，否则节点缓存旧镜像导致修复不生效
           imagePullPolicy: Always
           ports:

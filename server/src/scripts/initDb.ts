@@ -14,6 +14,7 @@
  * - user_ai_config    用户 AI 配置表（用户自己的 API Key）
  * - ai_conversations  AI对话表
  * - ai_messages       AI消息表
+ * - ai_usage_logs     AI 用量统计表（token 消耗与响应耗时）
  * - reports           报告表
  */
 import { query, pool } from '../config/db';
@@ -170,6 +171,22 @@ CREATE TABLE IF NOT EXISTS user_ai_config (
   updated_at         TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+-- AI 用量统计表（每次大模型调用记录 token 消耗与耗时；网关不透传 usage 时 token 列为 NULL）
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+  id                SERIAL PRIMARY KEY,
+  user_id           INTEGER     REFERENCES users(id) ON DELETE SET NULL,
+  feature           VARCHAR(20) NOT NULL,           -- log_optimize / report / chat
+  provider          VARCHAR(20) NOT NULL,           -- qwen / deepseek
+  model             VARCHAR(100),
+  prompt_tokens     INTEGER,
+  completion_tokens INTEGER,
+  total_tokens      INTEGER,
+  duration_ms       INTEGER,                        -- 后端实测：发起请求到拿到响应
+  status            VARCHAR(10) NOT NULL DEFAULT 'success', -- success / failed
+  error             VARCHAR(300),                   -- 失败时的错误摘要
+  created_at        TIMESTAMP   NOT NULL DEFAULT NOW()
+);
+
 -- 修改审批表（日志/报告超过本周后修改需上级审批）
 CREATE TABLE IF NOT EXISTS edit_approvals (
   id           SERIAL PRIMARY KEY,
@@ -231,6 +248,8 @@ CREATE INDEX IF NOT EXISTS idx_reports_project    ON reports(project_id);
 CREATE INDEX IF NOT EXISTS idx_edit_approvals_user ON edit_approvals(user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
 CREATE INDEX IF NOT EXISTS idx_feedback_user      ON feedback(user_id);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_created   ON ai_usage_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_user      ON ai_usage_logs(user_id);
 `;
 
 /** 系统默认提示词种子数据（用户未自定义提示词时使用） */

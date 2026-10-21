@@ -89,6 +89,11 @@
         <el-icon><Setting /></el-icon>
         <template #title>系统设置</template>
       </el-menu-item>
+
+      <el-menu-item v-if="userStore.isDirector && menus.aiUsage !== false" index="/admin/ai-usage">
+        <el-icon><DataAnalysis /></el-icon>
+        <template #title>AI 用量统计</template>
+      </el-menu-item>
     </el-menu>
   </div>
 </template>

@@ -373,7 +373,8 @@ export async function optimizeLog(req: Request, res: Response) {
       { role: 'system', content: systemPrompt },
       { role: 'user', content },
     ],
-    { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek }
+    { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      meta: { userId, feature: 'log_optimize' } }
   );
   res.json(success({ optimizedContent: result, provider: aiProvider }, '优化完成'));
 }

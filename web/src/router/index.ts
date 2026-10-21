@@ -89,6 +89,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '系统设置', roles: ['director', 'admin'] },
       },
       {
+        path: 'admin/ai-usage',
+        name: 'AiUsage',
+        component: () => import('../views/settings/AiUsage.vue'),
+        meta: { title: 'AI 用量统计', roles: ['director', 'admin'] },
+      },
+      {
         path: 'inbox',
         name: 'Inbox',
         component: () => import('../views/notifications/Inbox.vue'),

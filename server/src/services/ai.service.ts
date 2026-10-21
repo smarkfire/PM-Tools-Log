@@ -1,8 +1,10 @@
 /**
  * AI 服务 - 支持通义千问（DashScope）与 DeepSeek，均使用 OpenAI 兼容接口
  * Key 优先级：用户自己的 Key > 系统配置（数据库）> .env 环境变量
+ * 传入 options.meta 时自动记录用量（token 消耗 + 耗时）到 ai_usage_logs
  */
 import { env } from '../config/env';
+import { recordUsage, AiFeature } from './usage.service';
 
 export type AiProvider = 'qwen' | 'deepseek';
 
@@ -16,6 +18,13 @@ export interface ProviderOverride {
   apiKey: string;
   baseUrl: string;
   model: string;
+}
+
+/** OpenAI 兼容接口返回的 usage 字段（网关不透传时为 undefined） */
+interface ChatUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
 }
 
 function getEnvConfig(provider: AiProvider): ProviderOverride {
@@ -36,6 +45,8 @@ export async function chat(
     temperature?: number;
     maxTokens?: number;
     override?: ProviderOverride;
+    /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
+    meta?: { userId?: number; feature: AiFeature };
   }
 ): Promise<string> {
   const cfg = options?.override ?? getEnvConfig(provider);
@@ -57,6 +68,7 @@ export async function chat(
   const controller = new AbortController();
   // 超时可配置（Serverless 平台如 Vercel 需小于函数 maxDuration）
   const timeout = setTimeout(() => controller.abort(), env.ai.timeoutMs);
+  const startedAt = Date.now();
 
   try {
     const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
@@ -76,12 +88,40 @@ export async function chat(
 
     const data = (await res.json()) as {
       choices?: { message?: { content?: string } }[];
+      usage?: ChatUsage;
     };
     const content = data.choices?.[0]?.message?.content;
     if (!content) {
       throw new Error('AI 返回内容为空');
     }
+
+    if (options?.meta) {
+      await recordUsage({
+        userId: options.meta.userId,
+        feature: options.meta.feature,
+        provider,
+        model: cfg.model,
+        promptTokens: data.usage?.prompt_tokens ?? null,
+        completionTokens: data.usage?.completion_tokens ?? null,
+        totalTokens: data.usage?.total_tokens ?? null,
+        durationMs: Date.now() - startedAt,
+        status: 'success',
+      });
+    }
     return content;
+  } catch (err) {
+    if (options?.meta) {
+      await recordUsage({
+        userId: options.meta.userId,
+        feature: options.meta.feature,
+        provider,
+        model: cfg.model,
+        durationMs: Date.now() - startedAt,
+        status: 'failed',
+        error: (err as Error).message,
+      });
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }

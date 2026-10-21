@@ -107,4 +107,8 @@ router.get('/notifications/unread-count', authMiddleware, wrap(notificationContr
 router.put('/notifications/:id/read', authMiddleware, wrap(notificationController.markRead));
 router.put('/notifications/read-all', authMiddleware, wrap(notificationController.markAllRead));
 
+// ==================== AI 用量统计（仅项目总监） ====================
+import * as aiUsageController from '../controllers/aiUsage.controller';
+router.get('/ai-usage/overview', authMiddleware, wrap(aiUsageController.overview));
+
 export default router;

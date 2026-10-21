@@ -277,7 +277,8 @@ export async function generateReport(req: Request, res: Response) {
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
     ],
-    { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek }
+    { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      meta: { userId: currentUserId, feature: 'report' } }
   );
 
   // 保存报告

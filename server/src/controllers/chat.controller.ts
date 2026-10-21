@@ -189,6 +189,7 @@ export async function sendMessage(req: Request, res: Response) {
   const userAiConfig = await getUserAiConfig(userId);
   const reply = await chat(aiProvider, messages, {
     override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+    meta: { userId, feature: 'chat' },
   });
 
   // 保存 AI 回复

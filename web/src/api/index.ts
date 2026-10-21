@@ -271,6 +271,27 @@ export const aiConfigApi = {
     request.put('/ai-config', data),
 };
 
+// ==================== AI 用量统计（仅项目总监/管理员） ====================
+export interface AiUsageOverview {
+  days: number;
+  totals: {
+    calls: number;
+    successCalls: number;
+    successRate: number;
+    totalTokens: number;
+    promptTokens: number;
+    completionTokens: number;
+    avgDurationMs: number;
+  };
+  daily: { day: string; calls: number; totalTokens: number; avgDurationMs: number }[];
+  byFeature: { feature: string; calls: number; totalTokens: number; avgDurationMs: number }[];
+  byUser: { username: string; displayName: string; calls: number; totalTokens: number; avgDurationMs: number }[];
+}
+
+export const aiUsageApi = {
+  overview: (days: number) => request.get<AiUsageOverview>('/ai-usage/overview', { params: { days } }),
+};
+
 // ==================== 菜单可见性 ====================
 export interface MenuVisibility {
   logsWrite: boolean;
@@ -287,6 +308,7 @@ export interface MenuVisibility {
   inbox?: boolean;
   approvals?: boolean;
   feedback?: boolean;
+  aiUsage?: boolean;
 }
 
 /** 角色菜单可见性配置：角色 → 菜单开关 */
