@@ -46,40 +46,8 @@
       <!-- 每日消耗曲线 -->
       <el-card shadow="never" class="chart-card">
         <div class="card-title">每日 Token 消耗</div>
-        <div v-if="maxDailyTokens === 0" class="empty-tip">该时间段内暂无 AI 调用记录</div>
-        <svg v-else :viewBox="`0 0 ${chartW} ${chartH}`" class="chart" preserveAspectRatio="none">
-          <!-- 网格线 -->
-          <line
-            v-for="i in 4"
-            :key="'g' + i"
-            :x1="padL"
-            :x2="chartW - padR"
-            :y1="padT + ((chartH - padT - padB) / 4) * i"
-            :y2="padT + ((chartH - padT - padB) / 4) * i"
-            class="grid-line"
-          />
-          <polyline :points="linePoints" class="chart-line" />
-          <polygon :points="areaPoints" class="chart-area" />
-          <g v-for="(p, i) in pointCoords" :key="i">
-            <circle :cx="p.x" :cy="p.y" r="3" class="chart-dot">
-              <title>{{ data!.daily[i].day }}：{{ fmt(data!.daily[i].totalTokens) }} tokens，{{ data!.daily[i].calls }} 次调用</title>
-            </circle>
-          </g>
-          <!-- X 轴日期（稀疏显示） -->
-          <text
-            v-for="(p, i) in pointCoords"
-            :key="'t' + i"
-            v-show="i % labelEvery === 0"
-            :x="p.x"
-            :y="chartH - 6"
-            class="axis-text"
-            text-anchor="middle"
-          >
-            {{ data!.daily[i].day.slice(5) }}
-          </text>
-          <!-- Y 轴最大值 -->
-          <text :x="padL" :y="padT - 4" class="axis-text">{{ fmt(maxDailyTokens) }}</text>
-        </svg>
+        <div v-show="isEmpty" class="empty-tip">该时间段内暂无 AI 调用记录</div>
+        <div v-show="!isEmpty" ref="chartRef" class="chart"></div>
       </el-card>
 
       <div class="two-col">
@@ -121,13 +89,26 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Refresh } from '@element-plus/icons-vue';
+import * as echarts from 'echarts/core';
+import { BarChart, LineChart } from 'echarts/charts';
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
+import { CanvasRenderer } from 'echarts/renderers';
 import { aiUsageApi, AiUsageOverview } from '../../api';
+
+echarts.use([GridComponent, TooltipComponent, LegendComponent, LineChart, BarChart, CanvasRenderer]);
 
 const days = ref(30);
 const loading = ref(false);
 const data = ref<AiUsageOverview | null>(null);
+const chartRef = ref<HTMLElement>();
+let chart: echarts.ECharts | null = null;
+
+const isEmpty = computed(() => {
+  const list = data.value?.daily;
+  return !list || list.every((d) => d.calls === 0 && d.totalTokens === 0);
+});
 
 // ---- 数字格式化 ----
 function fmt(n?: number | null): string {
@@ -156,52 +137,85 @@ const avgDailyTokens = computed(() => {
   return Math.round(data.value.totals.totalTokens / data.value.daily.length);
 });
 
-// ---- SVG 折线图 ----
-const chartW = 800;
-const chartH = 240;
-const padL = 16;
-const padR = 16;
-const padT = 24;
-const padB = 28;
+// ---- ECharts 每日消耗曲线 ----
+function renderChart() {
+  const d = data.value;
+  if (!d || isEmpty.value) return;
+  if (!chart) {
+    chart = echarts.init(chartRef.value!);
+  }
+  chart.setOption({
+    tooltip: {
+      trigger: 'axis',
+      formatter(params: any) {
+        const i = params[0].dataIndex as number;
+        const day = d.daily[i];
+        return (
+          `${day.day}<br/>` +
+          `Token 消耗：<b>${fmt(day.totalTokens)}</b><br/>` +
+          `调用次数：<b>${day.calls}</b><br/>` +
+          `平均耗时：<b>${fmtDuration(day.avgDurationMs)}</b>`
+        );
+      },
+    },
+    legend: { data: ['Token 消耗', '调用次数'], top: 0 },
+    grid: { left: 10, right: 10, top: 36, bottom: 4, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: d.daily.map((x) => x.day.slice(5)),
+      boundaryGap: true,
+    },
+    yAxis: [
+      { type: 'value', name: 'Token', splitLine: { lineStyle: { type: 'dashed' } } },
+      { type: 'value', name: '次数', splitLine: { show: false } },
+    ],
+    series: [
+      {
+        name: 'Token 消耗',
+        type: 'line',
+        smooth: true,
+        data: d.daily.map((x) => x.totalTokens),
+        areaStyle: { opacity: 0.1 },
+        symbolSize: 6,
+      },
+      {
+        name: '调用次数',
+        type: 'bar',
+        yAxisIndex: 1,
+        data: d.daily.map((x) => x.calls),
+        barMaxWidth: 20,
+        itemStyle: { opacity: 0.55, borderRadius: [3, 3, 0, 0] },
+      },
+    ],
+  });
+}
 
-const maxDailyTokens = computed(() =>
-  Math.max(0, ...(data.value?.daily.map((d) => d.totalTokens) || [0]))
-);
-
-const labelEvery = computed(() => {
-  const n = data.value?.daily.length || 1;
-  return Math.max(1, Math.ceil(n / 10));
-});
-
-const pointCoords = computed(() => {
-  const list = data.value?.daily || [];
-  if (list.length === 0 || maxDailyTokens.value === 0) return [];
-  const innerW = chartW - padL - padR;
-  const innerH = chartH - padT - padB;
-  return list.map((d, i) => ({
-    x: padL + (list.length === 1 ? innerW / 2 : (innerW / (list.length - 1)) * i),
-    y: padT + innerH - (d.totalTokens / maxDailyTokens.value) * innerH,
-  }));
-});
-
-const linePoints = computed(() => pointCoords.value.map((p) => `${p.x},${p.y}`).join(' '));
-const areaPoints = computed(() => {
-  const pts = pointCoords.value;
-  if (pts.length === 0) return '';
-  return `${padL},${chartH - padB} ` + linePoints.value + ` ${chartW - padR},${chartH - padB}`;
-});
+function handleResize() {
+  chart?.resize();
+}
 
 async function load() {
   loading.value = true;
   try {
     const res = await aiUsageApi.overview(days.value);
     data.value = res.data;
+    await nextTick();
+    renderChart();
   } finally {
     loading.value = false;
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  load();
+  window.addEventListener('resize', handleResize);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize);
+  chart?.dispose();
+  chart = null;
+});
 </script>
 
 <style scoped>
@@ -237,27 +251,7 @@ onMounted(load);
 }
 .chart {
   width: 100%;
-  height: 240px;
-}
-.grid-line {
-  stroke: var(--el-border-color-lighter);
-  stroke-width: 1;
-}
-.chart-line {
-  fill: none;
-  stroke: var(--el-color-primary);
-  stroke-width: 2;
-}
-.chart-area {
-  fill: var(--el-color-primary);
-  opacity: 0.08;
-}
-.chart-dot {
-  fill: var(--el-color-primary);
-}
-.axis-text {
-  font-size: 11px;
-  fill: var(--el-text-color-secondary);
+  height: 280px;
 }
 .empty-tip {
   color: var(--el-text-color-secondary);
