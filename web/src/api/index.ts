@@ -31,6 +31,15 @@ export const authApi = {
 // ==================== 用户 ====================
 export const userApi = {
   list: (keyword?: string) => request.get('/users', { params: { keyword } }),
+  create: (data: {
+    username: string;
+    displayName: string;
+    password: string;
+    role?: string;
+    email?: string;
+    projectId?: number;
+    projectRole?: string;
+  }) => request.post('/users', data),
   updateRole: (id: number, role: string) => request.put(`/users/${id}/role`, { role }),
   available: (projectId: number, keyword?: string) =>
     request.get('/users/available', { params: { projectId, keyword } }),

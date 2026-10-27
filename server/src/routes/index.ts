@@ -24,6 +24,7 @@ router.put('/auth/password', authMiddleware, wrap(authController.changePassword)
 
 // ==================== 用户管理 ====================
 router.get('/users', authMiddleware, wrap(userController.listUsers));
+router.post('/users', authMiddleware, wrap(userController.createUser));
 router.put('/users/:id/role', authMiddleware, wrap(userController.updateUserRole));
 router.get('/users/available', authMiddleware, wrap(userController.listAvailableUsers));
 

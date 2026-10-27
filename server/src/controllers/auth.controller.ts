@@ -13,7 +13,7 @@ import { AuthUser, GlobalRole } from '../types';
  * 密码强度校验：至少 12 位，含大小写字母、数字、特殊符号
  * 返回错误信息；通过则返回 null
  */
-function checkPasswordStrength(password: string): string | null {
+export function checkPasswordStrength(password: string): string | null {
   if (password.length < 12) return '密码长度至少12位';
   if (!/[a-z]/.test(password)) return '密码必须包含小写字母';
   if (!/[A-Z]/.test(password)) return '密码必须包含大写字母';
