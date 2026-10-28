@@ -68,6 +68,9 @@
           <el-button v-if="!isTeam" type="success" @click="$router.push('/logs/write')">
             <el-icon><EditPen /></el-icon>填写日志
           </el-button>
+          <el-button v-if="isTeam" :loading="exporting" @click="handleExport">
+            <el-icon><Download /></el-icon>导出 Excel
+          </el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -308,6 +311,34 @@ const query = reactive({
 
 const detailVisible = ref(false);
 const currentLog = ref<WorkLog | null>(null);
+const exporting = ref(false);
+
+/** 导出当前筛选条件下的日志为 Excel（数据权限与列表一致） */
+async function handleExport() {
+  exporting.value = true;
+  try {
+    const params: any = {
+      keyword: query.keyword || undefined,
+      projectId: query.projectId || undefined,
+    };
+    if (isTeam.value && query.userId) params.userId = query.userId;
+    if (!isTeam.value) params.userId = userStore.user?.id;
+    if (dateRange.value) {
+      params.startDate = dateRange.value[0];
+      params.endDate = dateRange.value[1];
+    }
+    const blob = (await logApi.exportLogs(params)) as unknown as Blob;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `工作日志_${formatDateOnly(new Date().toISOString())}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+    ElMessage.success('导出成功');
+  } finally {
+    exporting.value = false;
+  }
+}
 
 function previewText(log: WorkLog) {
   const text = log.optimized_content || log.content;

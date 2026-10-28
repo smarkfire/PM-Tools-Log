@@ -8,7 +8,7 @@
 import { Request, Response } from 'express';
 import { queryMany, queryOne } from '../config/db';
 import { success, fail } from '../utils/response';
-import { getDataScope, canManageProject } from '../services/permission.service';
+import { getDataScope, canManageProject, canAccessProject } from '../services/permission.service';
 import { chat, AiProvider } from '../services/ai.service';
 import { getUserAiConfig } from '../services/config.service';
 import { getEffectivePrompt } from '../services/prompt.service';
@@ -148,15 +148,16 @@ export async function buildGroupedLogContext(projectId: number, logRows: any[]):
 /**
  * 生成报告
  * POST /api/reports/generate
- * body: { type: 'weekly'|'monthly', scope: 'personal'|'project', targetUserId?, projectId?,
+ * body: { type: 'weekly'|'monthly', scope: 'personal'|'project'|'group', targetUserId?, projectId?,
+ *         groupId?（scope=group 时必填）,
  *         date?（基准日期，自动推算周期）, startDate?/endDate?（自定义范围，优先于 date）,
  *         provider?, promptId? }
  */
 export async function generateReport(req: Request, res: Response) {
   const currentUserId = req.authUser!.id;
-  const { type, scope, targetUserId, projectId, date, startDate, endDate, provider, promptId, groupBy } =
+  const { type, scope, targetUserId, projectId, groupId, date, startDate, endDate, provider, promptId, groupBy } =
     req.body || {};
-  if (!['weekly', 'monthly'].includes(type) || !['personal', 'project'].includes(scope)) {
+  if (!['weekly', 'monthly'].includes(type) || !['personal', 'project', 'group'].includes(scope)) {
     res.status(400).json(fail('无效的报告类型或范围'));
     return;
   }
@@ -184,6 +185,8 @@ export async function generateReport(req: Request, res: Response) {
 
   let logRows: any[];
   let titlePrefix = '';
+  let groupIdForSave: number | null = null;
+  let projectIdForSave: number | null = null;
 
   if (scope === 'personal') {
     // 个人报告：目标用户（默认自己）
@@ -208,6 +211,46 @@ export async function generateReport(req: Request, res: Response) {
       'SELECT display_name FROM users WHERE id = $1', [target]
     );
     titlePrefix = targetUser ? `${targetUser.display_name} 的` : '';
+  } else if (scope === 'group') {
+    // 小组报告：需项目总监/项目经理/该组组长权限
+    if (!groupId) {
+      res.status(400).json(fail('小组报告必须指定小组'));
+      return;
+    }
+    const gid = parseInt(groupId, 10);
+    const group = await queryOne<{
+      id: number; name: string; project_id: number; leader_id: number | null; project_name: string;
+    }>(
+      `SELECT pg.id, pg.name, pg.project_id, pg.leader_id, p.name AS project_name
+       FROM project_groups pg JOIN projects p ON p.id = pg.project_id
+       WHERE pg.id = $1`,
+      [gid]
+    );
+    if (!group) {
+      res.status(404).json(fail('小组不存在'));
+      return;
+    }
+    if (!(await canManageProject(currentUserId, group.project_id)) && group.leader_id !== currentUserId) {
+      res.status(403).json(fail('无权限：仅项目总监、该项目经理或该组组长可生成小组报告', 403));
+      return;
+    }
+    // 小组日志归属规则与项目报告"按小组分组"一致：
+    // 显式标记（work_log_groups）优先；未标记时回退到作者所属小组
+    logRows = await queryMany(
+      `SELECT wl.id, wl.user_id, wl.log_date, wl.content, wl.optimized_content, wl.hours,
+              u.display_name, wlg.hours AS group_hours
+       FROM work_logs wl
+       JOIN users u ON u.id = wl.user_id
+       LEFT JOIN work_log_groups wlg ON wlg.log_id = wl.id AND wlg.group_id = $4
+       WHERE wl.project_id = $1 AND wl.log_date BETWEEN $2 AND $3
+         AND (wlg.log_id IS NOT NULL
+              OR wl.user_id IN (SELECT user_id FROM project_group_members WHERE group_id = $4))
+       ORDER BY wl.log_date`,
+      [group.project_id, start, end, gid]
+    );
+    titlePrefix = `${group.project_name} ${group.name} 小组 `;
+    groupIdForSave = gid;
+    projectIdForSave = group.project_id;
   } else {
     // 项目报告：需管理权限
     if (!projectId) {
@@ -229,6 +272,7 @@ export async function generateReport(req: Request, res: Response) {
     );
     const project = await queryOne<{ name: string }>('SELECT name FROM projects WHERE id = $1', [projectId]);
     titlePrefix = project ? `${project.name} 项目 ` : '';
+    projectIdForSave = parseInt(projectId, 10);
   }
 
   if (logRows.length === 0) {
@@ -242,6 +286,15 @@ export async function generateReport(req: Request, res: Response) {
   let logContext: string;
   if (useGroupBy) {
     logContext = await buildGroupedLogContext(parseInt(projectId, 10), logRows);
+  } else if (scope === 'group') {
+    // 小组报告：工时优先用该组的标记工时，无标记用日志总工时
+    logContext = logRows
+      .map((l) => {
+        const gh = l.group_hours != null ? Number(l.group_hours) : null;
+        const hourText = gh != null ? `本组工时 ${gh}h` : `工时 ${l.hours ?? '-'}h`;
+        return `- [${fmtDay(l.log_date)}] ${l.display_name}（${hourText}）\n  ${(l.optimized_content || l.content).replace(/\n/g, '\n  ')}`;
+      })
+      .join('\n');
   } else {
     logContext = logRows
       .map(
@@ -267,7 +320,12 @@ export async function generateReport(req: Request, res: Response) {
       `然后每个小组一节（本组本周工作、进展评估、风险与下周重点，注明各组投入工时），` +
       `最后单独列出"本期无日志的小组"（如有）。日志已按小组归类、工时已按组分配（跨组协作的日志会出现在多个组中）。\n\n` +
       `各小组工作日志如下：\n\n${logContext}`
-    : `请生成 ${titlePrefix}${reportTypeName}（周期：${start} 至 ${end}）。\n\n${logContext}`;
+    : scope === 'group'
+      ? `请生成 ${titlePrefix}${reportTypeName}（周期：${start} 至 ${end}）。\n\n` +
+        `报告组织要求：这是项目下某个小组的报告——先概述本组本期整体情况（投入总工时、主要进展与成果），` +
+        `再按工作主题归纳各位成员的完成情况，最后列出存在的问题风险与下期计划。\n\n` +
+        `本组成员工作日志如下：\n\n${logContext}`
+      : `请生成 ${titlePrefix}${reportTypeName}（周期：${start} 至 ${end}）。\n\n${logContext}`;
 
   // Key 优先级：用户自己的 > 系统配置 > .env
   const userAiConfig = await getUserAiConfig(currentUserId);
@@ -283,14 +341,15 @@ export async function generateReport(req: Request, res: Response) {
 
   // 保存报告
   const report = await queryOne(
-    `INSERT INTO reports (type, scope, user_id, target_user_id, project_id, period_start, period_end, content, ai_provider)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+    `INSERT INTO reports (type, scope, user_id, target_user_id, project_id, group_id, period_start, period_end, content, ai_provider)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
     [
       type,
       scope,
       currentUserId,
       scope === 'personal' ? targetUserId || currentUserId : null,
-      scope === 'project' ? projectId : null,
+      projectIdForSave,
+      groupIdForSave,
       start,
       end,
       content,
@@ -312,10 +371,18 @@ export async function listReports(req: Request, res: Response) {
   const conditions: string[] = [];
   const params: any[] = [];
 
-  // 权限过滤：总监看全部；经理/组长看权限范围内目标用户的报告；成员看自己生成或关于自己的
+  // 权限过滤：总监看全部；经理/组长看权限范围内目标用户的报告；成员看自己生成或关于自己的；
+  // 小组报告对该项目全体成员可见
   if (scopeData.type !== 'all') {
     params.push([...(scopeData.userIds || []), currentUserId]);
-    conditions.push(`(r.target_user_id = ANY($${params.length}::int[]) OR r.user_id = ANY($${params.length}::int[]))`);
+    const usersIdx = params.length;
+    params.push(currentUserId);
+    conditions.push(
+      `(r.target_user_id = ANY($${usersIdx}::int[]) OR r.user_id = ANY($${usersIdx}::int[])
+       OR (r.scope = 'group' AND EXISTS (
+            SELECT 1 FROM project_members pm
+            WHERE pm.project_id = r.project_id AND pm.user_id = $${params.length})))`
+    );
   }
 
   const { type, scope, projectId, page, pageSize } = req.query;
@@ -341,13 +408,15 @@ export async function listReports(req: Request, res: Response) {
     params
   );
   const reports = await queryMany(
-    `SELECT r.id, r.type, r.scope, r.user_id, r.target_user_id, r.project_id,
+    `SELECT r.id, r.type, r.scope, r.user_id, r.target_user_id, r.project_id, r.group_id,
             r.period_start, r.period_end, r.ai_provider, r.created_at,
-            g.display_name AS generator_name, t.display_name AS target_name, p.name AS project_name
+            g.display_name AS generator_name, t.display_name AS target_name, p.name AS project_name,
+            gr.name AS group_name
      FROM reports r
      JOIN users g ON g.id = r.user_id
      LEFT JOIN users t ON t.id = r.target_user_id
      LEFT JOIN projects p ON p.id = r.project_id
+     LEFT JOIN project_groups gr ON gr.id = r.group_id
      ${whereClause}
      ORDER BY r.created_at DESC
      LIMIT ${size} OFFSET ${(pageNum - 1) * size}`,
@@ -365,11 +434,13 @@ export async function getReport(req: Request, res: Response) {
   const currentUserId = req.authUser!.id;
   const reportId = parseInt(req.params.id, 10);
   const report = await queryOne(
-    `SELECT r.*, g.display_name AS generator_name, t.display_name AS target_name, p.name AS project_name
+    `SELECT r.*, g.display_name AS generator_name, t.display_name AS target_name, p.name AS project_name,
+            gr.name AS group_name
      FROM reports r
      JOIN users g ON g.id = r.user_id
      LEFT JOIN users t ON t.id = r.target_user_id
      LEFT JOIN projects p ON p.id = r.project_id
+     LEFT JOIN project_groups gr ON gr.id = r.group_id
      WHERE r.id = $1`,
     [reportId]
   );
@@ -377,14 +448,17 @@ export async function getReport(req: Request, res: Response) {
     res.status(404).json(fail('报告不存在'));
     return;
   }
-  // 权限校验：总监全部可见；项目报告需可见该项目；个人报告需为生成者/目标/权限内
+  // 权限校验：总监全部可见；小组报告项目成员可见；项目报告需可见该项目；个人报告需为生成者/目标/权限内
   const scopeData = await getDataScope(currentUserId);
   const canView =
     report.user_id === currentUserId ||
     (report.target_user_id === currentUserId) ||
     scopeData.type === 'all' ||
     (report.target_user_id ? scopeData.userIds?.includes(report.target_user_id) : false) ||
-    (report.project_id ? scopeData.projectIds?.includes(report.project_id) : false);
+    (report.project_id ? scopeData.projectIds?.includes(report.project_id) : false) ||
+    (report.scope === 'group' && report.project_id
+      ? await canAccessProject(currentUserId, report.project_id)
+      : false);
   if (!canView) {
     res.status(403).json(fail('无权限查看该报告', 403));
     return;

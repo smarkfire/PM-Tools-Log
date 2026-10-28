@@ -41,6 +41,7 @@ router.delete('/projects/:id/groups/:groupId', authMiddleware, wrap(projectContr
 // ==================== 工作日志 ====================
 router.get('/logs', authMiddleware, wrap(logController.listLogs));
 router.get('/logs/stats', authMiddleware, wrap(logController.logStats));
+router.get('/logs/export', authMiddleware, wrap(logController.exportLogs));
 router.get('/logs/:id', authMiddleware, wrap(logController.getLog));
 router.post('/logs', authMiddleware, wrap(logController.saveLog));
 router.delete('/logs/:id', authMiddleware, wrap(logController.deleteLog));

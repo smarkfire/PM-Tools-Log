@@ -288,7 +288,6 @@ const isEdit = computed(() => !!editDate.value);
 const TIPS_KEY = 'matelog_write_tips_open';
 const tipsVisible = ref<string[]>(localStorage.getItem(TIPS_KEY) === '1' ? ['open'] : []);
 watch(tipsVisible, (v) => localStorage.setItem(TIPS_KEY, v.includes('open') ? '1' : '0'));
-
 // 可填写日期范围：本周一 ~ 本周日（编辑模式日期锁定为原日志日期）
 const weekMonday = currentWeekMonday();
 const mondayTime = new Date(weekMonday + 'T00:00:00').getTime();
@@ -361,6 +360,65 @@ const groupHoursExceeded = computed(
   () => groupSelection.value.length > 0 && groupHoursSum.value > (form.hours ?? 0)
 );
 
+// ===== 未保存草稿自动暂存（localStorage，仅新建模式；切走页面再回来不丢内容） =====
+const DRAFT_KEY = 'matelog_writelog_draft';
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
+
+function saveDraft() {
+  if (isEdit.value) return;
+  // 只暂存有实际内容的草稿（保存成功清空内容后不会再残留空草稿）
+  if (!form.content?.trim()) {
+    localStorage.removeItem(DRAFT_KEY);
+    return;
+  }
+  localStorage.setItem(
+    DRAFT_KEY,
+    JSON.stringify({
+      logDate: form.logDate,
+      projectId: form.projectId,
+      hours: form.hours,
+      content: form.content,
+      groups: groupSelection.value,
+      groupHours: { ...groupHoursMap },
+      savedAt: Date.now(),
+    })
+  );
+}
+
+watch(
+  [() => form.logDate, () => form.projectId, () => form.hours, () => form.content, groupSelection, groupHoursMap],
+  () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraft, 500);
+  },
+  { deep: true }
+);
+
+function restoreDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (!d?.content?.trim()) return;
+    if (d.logDate) form.logDate = d.logDate;
+    if (d.projectId) form.projectId = d.projectId;
+    if (d.hours != null) form.hours = d.hours;
+    if (d.content) form.content = d.content;
+    if (Array.isArray(d.groups) && d.groups.length) {
+      // nextTick：等 projectId 变化的 watcher（清空小组选择）先执行完毕
+      nextTick(() => {
+        groupSelection.value = d.groups;
+        Object.keys(d.groupHours || {}).forEach((k) => {
+          groupHoursMap[Number(k)] = d.groupHours[k];
+        });
+      });
+    }
+    ElMessage.info('已恢复上次未保存的草稿');
+  } catch {
+    localStorage.removeItem(DRAFT_KEY);
+  }
+}
+
 onMounted(async () => {
   const [projectRes, promptRes, providerRes] = await Promise.all([
     projectApi.list(),
@@ -403,6 +461,9 @@ onMounted(async () => {
         });
       }
     }
+  } else {
+    // 新建模式：恢复上次未保存的草稿（如有）
+    restoreDraft();
   }
 });
 
@@ -497,6 +558,7 @@ async function handleSave() {
       })),
     });
     ElMessage.success('日志保存成功');
+    localStorage.removeItem(DRAFT_KEY);
     if (isEdit.value) {
       // 编辑模式：保存后返回日志列表
       router.push('/logs');

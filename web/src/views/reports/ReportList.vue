@@ -41,14 +41,14 @@
         </el-table-column>
         <el-table-column label="范围" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.scope === 'project' ? 'danger' : 'success'" size="small" effect="light">
-              {{ row.scope === 'project' ? '项目' : '个人' }}
+            <el-tag :type="scopeTagType(row.scope)" size="small" effect="light">
+              {{ scopeLabel(row.scope) }}
             </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="对象" min-width="140">
           <template #default="{ row }">
-            {{ row.scope === 'project' ? row.project_name : (row.target_name || '我') }}
+            {{ scopeTarget(row) }}
           </template>
         </el-table-column>
         <el-table-column label="周期" width="180">
@@ -80,13 +80,13 @@
             <el-tag :type="r.type === 'weekly' ? 'primary' : 'warning'" size="small">
               {{ r.type === 'weekly' ? '周报' : '月报' }}
             </el-tag>
-            <el-tag :type="r.scope === 'project' ? 'danger' : 'success'" size="small" effect="light">
-              {{ r.scope === 'project' ? '项目' : '个人' }}
+            <el-tag :type="scopeTagType(r.scope)" size="small" effect="light">
+              {{ scopeLabel(r.scope) }}
             </el-tag>
             <span class="report-time">{{ formatTime(r.created_at) }}</span>
           </div>
           <div class="report-subject">
-            {{ r.scope === 'project' ? r.project_name : (r.target_name || '我') }}
+            {{ scopeTarget(r) }}
           </div>
           <div class="report-period">{{ r.period_start }} ~ {{ r.period_end }}</div>
         </div>
@@ -111,8 +111,23 @@
         <el-form-item label="报告范围">
           <el-radio-group v-model="generateForm.scope">
             <el-radio-button value="personal">个人{{ typeLabel }}</el-radio-button>
+            <el-radio-button value="group" :disabled="!canGenerateGroup">小组{{ typeLabel }}</el-radio-button>
             <el-radio-button value="project" :disabled="!canGenerateProject">项目{{ typeLabel }}</el-radio-button>
           </el-radio-group>
+        </el-form-item>
+
+        <el-form-item v-if="generateForm.scope === 'group'" label="选择小组">
+          <el-select v-model="generateForm.groupId" placeholder="请选择小组（组长/经理/总监可生成）" style="width: 100%">
+            <el-option
+              v-for="g in ledGroups"
+              :key="g.groupId"
+              :label="`${g.projectName} / ${g.groupName}`"
+              :value="g.groupId"
+            />
+          </el-select>
+          <div class="form-tip">
+            汇总该小组成员本期的工作日志（含跨组协作时标记到本组的内容），生成小组{{ typeLabel }}
+          </div>
         </el-form-item>
 
         <el-form-item v-if="generateForm.scope === 'project'" label="选择项目">
@@ -233,7 +248,7 @@
             {{ currentReport.type === 'weekly' ? '周报' : '月报' }}
           </el-descriptions-item>
           <el-descriptions-item label="范围">
-            {{ currentReport.scope === 'project' ? `项目：${currentReport.project_name}` : `个人：${currentReport.target_name || '我'}` }}
+            {{ scopeLabel(currentReport.scope) }}：{{ scopeTarget(currentReport) }}
           </el-descriptions-item>
           <el-descriptions-item label="周期">
             {{ currentReport.period_start }} ~ {{ currentReport.period_end }}
@@ -338,8 +353,9 @@ const localToday = () => {
 };
 const reportType = ref<'weekly' | 'monthly'>('weekly');
 const generateForm = reactive({
-  scope: 'personal' as 'personal' | 'project',
+  scope: 'personal' as 'personal' | 'project' | 'group',
   projectId: undefined as number | undefined,
+  groupId: undefined as number | undefined,
   targetUserId: undefined as number | undefined,
   periodMode: 'auto' as 'auto' | 'custom',
   date: localToday(),
@@ -349,6 +365,20 @@ const generateForm = reactive({
   provider: 'qwen',
   promptId: undefined as number | undefined,
 });
+
+function scopeLabel(s: string) {
+  return s === 'project' ? '项目' : s === 'group' ? '小组' : '个人';
+}
+
+function scopeTagType(s: string) {
+  return s === 'project' ? 'danger' : s === 'group' ? 'warning' : 'success';
+}
+
+function scopeTarget(row: any) {
+  if (row.scope === 'project') return row.project_name;
+  if (row.scope === 'group') return row.group_name || row.project_name;
+  return row.target_name || '我';
+}
 
 const detailVisible = ref(false);
 const currentReport = ref<Report | null>(null);
@@ -361,6 +391,23 @@ const managedProjects = computed(() =>
 );
 
 const canGenerateProject = computed(() => managedProjects.value.length > 0);
+
+// 我可生成小组报告的小组：总监/项目经理 → 项目全部小组；组长 → 自己带领的小组
+const ledGroups = computed(() => {
+  const uid = userStore.user?.id;
+  const result: { projectId: number; projectName: string; groupId: number; groupName: string }[] = [];
+  projects.value.forEach((p) => {
+    const isManager = userStore.isDirector || p.myRole === 'manager';
+    (p.groups || []).forEach((g) => {
+      if (isManager || g.leader_id === uid) {
+        result.push({ projectId: p.id, projectName: p.name, groupId: g.id, groupName: g.name });
+      }
+    });
+  });
+  return result;
+});
+
+const canGenerateGroup = computed(() => ledGroups.value.length > 0);
 
 // 权限范围内成员（可为他人生成个人报告）
 const canGenerateForOthers = computed(() => {
@@ -452,6 +499,7 @@ function showGenerateDialog(type: 'weekly' | 'monthly') {
   reportType.value = type;
   generateForm.scope = 'personal';
   generateForm.projectId = undefined;
+  generateForm.groupId = undefined;
   generateForm.targetUserId = undefined;
   generateForm.periodMode = 'auto';
   generateForm.date = localToday();
@@ -468,6 +516,10 @@ function showGenerateDialog(type: 'weekly' | 'monthly') {
 async function handleGenerate() {
   if (generateForm.scope === 'project' && !generateForm.projectId) {
     ElMessage.warning('请选择项目');
+    return;
+  }
+  if (generateForm.scope === 'group' && !generateForm.groupId) {
+    ElMessage.warning('请选择小组');
     return;
   }
   let startDate: string | undefined;
@@ -487,6 +539,7 @@ async function handleGenerate() {
       scope: generateForm.scope,
       targetUserId: generateForm.targetUserId,
       projectId: generateForm.projectId,
+      groupId: generateForm.scope === 'group' ? generateForm.groupId : undefined,
       date: generateForm.periodMode === 'auto' ? generateForm.date : undefined,
       startDate,
       endDate,

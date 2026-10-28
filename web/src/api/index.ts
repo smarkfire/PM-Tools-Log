@@ -94,6 +94,8 @@ export const logApi = {
     groups?: { groupId: number; hours?: number | null }[];
   }) => request.post('/logs', data),
   remove: (id: number) => request.delete(`/logs/${id}`),
+  exportLogs: (params: LogQuery) =>
+    request.get('/logs/export', { params, responseType: 'blob' }),
   optimize: (data: { content: string; provider: string; promptId?: number }) =>
     request.post<{ optimizedContent: string; provider: string }>('/logs/optimize', data),
   stats: (params?: { projectId?: number; startDate?: string; endDate?: string }) =>
@@ -104,9 +106,11 @@ export const logApi = {
 export const reportApi = {
   generate: (data: {
     type: 'weekly' | 'monthly';
-    scope: 'personal' | 'project';
+    scope: 'personal' | 'project' | 'group';
     targetUserId?: number;
     projectId?: number;
+    /** 小组报告：目标小组 ID（scope=group 时必填） */
+    groupId?: number;
     date?: string;
     startDate?: string;
     endDate?: string;

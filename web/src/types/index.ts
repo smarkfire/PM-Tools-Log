@@ -137,10 +137,11 @@ export interface ChatMessage {
 export interface Report {
   id: number;
   type: 'weekly' | 'monthly';
-  scope: 'personal' | 'project';
+  scope: 'personal' | 'project' | 'group';
   user_id: number;
   target_user_id: number | null;
   project_id: number | null;
+  group_id?: number | null;
   period_start: string;
   period_end: string;
   content: string;
@@ -149,4 +150,5 @@ export interface Report {
   generator_name?: string;
   target_name?: string | null;
   project_name?: string | null;
+  group_name?: string | null;
 }

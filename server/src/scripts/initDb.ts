@@ -143,10 +143,11 @@ CREATE TABLE IF NOT EXISTS ai_messages (
 CREATE TABLE IF NOT EXISTS reports (
   id             SERIAL PRIMARY KEY,
   type           VARCHAR(20)  NOT NULL,             -- weekly / monthly
-  scope          VARCHAR(20)  NOT NULL,             -- personal / project
+  scope          VARCHAR(20)  NOT NULL,             -- personal / project / group
   user_id        INTEGER     NOT NULL REFERENCES users(id),
   target_user_id INTEGER     REFERENCES users(id),
   project_id     INTEGER     REFERENCES projects(id),
+  group_id       INTEGER     REFERENCES project_groups(id),  -- scope=group 时的目标小组
   period_start   DATE        NOT NULL,
   period_end     DATE        NOT NULL,
   content        TEXT        NOT NULL,
@@ -604,6 +605,11 @@ async function initDb() {
     );
     console.log(`演示账号密码已同步（影响 ${syncRes.rowCount} 行）`);
   }
+
+  // 旧库迁移：reports 表增加 group_id 列（小组周报归属；幂等）
+  await query(
+    `ALTER TABLE reports ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES project_groups(id)`
+  );
 
   // 旧库迁移：将 project_members.group_id 回填到多组关系表
   // （幂等；放在种子数据之后，保证首次初始化的主组归属也进入多组表）
