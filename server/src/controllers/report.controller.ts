@@ -4,6 +4,7 @@
  * 权限规则：
  * - 个人报告：任何用户可生成自己的；总监/有权者可生成权限范围内成员的
  * - 项目报告：仅项目总监或该项目经理可生成
+ * - 小组报告：项目全体成员均可生成（限本人参与的项目）
  */
 import { Request, Response } from 'express';
 import { queryMany, queryOne } from '../config/db';
@@ -212,7 +213,7 @@ export async function generateReport(req: Request, res: Response) {
     );
     titlePrefix = targetUser ? `${targetUser.display_name} 的` : '';
   } else if (scope === 'group') {
-    // 小组报告：需项目总监/项目经理/该组组长权限
+    // 小组报告：项目全体成员均可生成（限本人参与的项目）
     if (!groupId) {
       res.status(400).json(fail('小组报告必须指定小组'));
       return;
@@ -230,8 +231,8 @@ export async function generateReport(req: Request, res: Response) {
       res.status(404).json(fail('小组不存在'));
       return;
     }
-    if (!(await canManageProject(currentUserId, group.project_id)) && group.leader_id !== currentUserId) {
-      res.status(403).json(fail('无权限：仅项目总监、该项目经理或该组组长可生成小组报告', 403));
+    if (!(await canAccessProject(currentUserId, group.project_id))) {
+      res.status(403).json(fail('无权限：仅项目成员可生成该项目的小组报告', 403));
       return;
     }
     // 小组日志归属规则与项目报告"按小组分组"一致：

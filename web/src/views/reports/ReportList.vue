@@ -117,7 +117,7 @@
         </el-form-item>
 
         <el-form-item v-if="generateForm.scope === 'group'" label="选择小组">
-          <el-select v-model="generateForm.groupId" placeholder="请选择小组（组长/经理/总监可生成）" style="width: 100%">
+          <el-select v-model="generateForm.groupId" placeholder="请选择小组（项目成员均可生成）" style="width: 100%">
             <el-option
               v-for="g in ledGroups"
               :key="g.groupId"
@@ -392,16 +392,13 @@ const managedProjects = computed(() =>
 
 const canGenerateProject = computed(() => managedProjects.value.length > 0);
 
-// 我可生成小组报告的小组：总监/项目经理 → 项目全部小组；组长 → 自己带领的小组
+// 我可生成小组报告的小组：项目全体成员均可（限本人参与的项目；总监全部）
 const ledGroups = computed(() => {
-  const uid = userStore.user?.id;
   const result: { projectId: number; projectName: string; groupId: number; groupName: string }[] = [];
   projects.value.forEach((p) => {
-    const isManager = userStore.isDirector || p.myRole === 'manager';
+    if (!userStore.isDirector && !p.myRole) return;
     (p.groups || []).forEach((g) => {
-      if (isManager || g.leader_id === uid) {
-        result.push({ projectId: p.id, projectName: p.name, groupId: g.id, groupName: g.name });
-      }
+      result.push({ projectId: p.id, projectName: p.name, groupId: g.id, groupName: g.name });
     });
   });
   return result;
