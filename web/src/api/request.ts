@@ -24,6 +24,10 @@ request.interceptors.request.use((config) => {
 // 响应拦截器：统一处理错误
 request.interceptors.response.use(
   (response) => {
+    // 二进制下载（如导出 Excel）直接放行，不走 JSON code 校验
+    if (response.config.responseType === 'blob' || response.data instanceof Blob) {
+      return response.data;
+    }
     const res = response.data;
     if (res && res.code !== 0) {
       ElMessage.error(res.message || '请求失败');
