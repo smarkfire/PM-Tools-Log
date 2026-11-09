@@ -64,6 +64,8 @@ export const projectApi = {
     request.delete(`/projects/${projectId}/members/${memberUserId}`),
   createGroup: (projectId: number, data: { name: string; leaderId?: number }) =>
     request.post(`/projects/${projectId}/groups`, data),
+  updateGroup: (projectId: number, groupId: number, data: { name: string; leaderId?: number | null }) =>
+    request.put(`/projects/${projectId}/groups/${groupId}`, data),
   deleteGroup: (projectId: number, groupId: number) =>
     request.delete(`/projects/${projectId}/groups/${groupId}`),
 };
@@ -77,6 +79,8 @@ export interface LogQuery {
   keyword?: string;
   page?: number;
   pageSize?: number;
+  /** 日志来源筛选：v1 旧版填报 / v2 新版对话式 */
+  source?: string;
 }
 
 export const logApi = {
@@ -92,14 +96,122 @@ export const logApi = {
     hours?: number;
     /** 涉及的小组标记（每组含投入工时，未填时后端按总工时均摊） */
     groups?: { groupId: number; hours?: number | null }[];
+    /** 日志来源：v1 旧版填报 / v2 新版对话式（项目写入内容，project_id 允许为空） */
+    source?: string;
+    /** AI 质检得分（0~100，新版填报保存进日志表） */
+    aiScore?: number;
   }) => request.post('/logs', data),
   remove: (id: number) => request.delete(`/logs/${id}`),
   exportLogs: (params: LogQuery) =>
     request.get('/logs/export', { params, responseType: 'blob' }),
   optimize: (data: { content: string; provider: string; promptId?: number }) =>
     request.post<{ optimizedContent: string; provider: string }>('/logs/optimize', data),
+  /** 新版填报：对话式生成 + 质量检查 + 优化（多轮澄清） */
+  assist: (data: {
+    date: string;
+    todos?: { content: string; status: string }[];
+    draft?: string;
+    history?: { role: 'user' | 'assistant'; content: string }[];
+    provider?: string;
+  }) => request.post<AssistResult>('/logs/assist', data),
+  /** 新版填报：保存前二次质检（打分 + 修改建议，不改写日志） */
+  review: (data: { date: string; content: string; provider?: string }) =>
+    request.post<{ score: number | null; summary: string; suggestions: string[] }>(
+      '/logs/assist/review',
+      data
+    ),
+  /**
+   * 新版填报：流式 AI 生成（SSE）
+   * onThink 实时回调思考过程增量文本；onFinal 返回结构化检查结果；onError 返回错误信息
+   */
+  assistStream: async (
+    data: {
+      date: string;
+      todos?: { content: string; status: string }[];
+      history?: { role: 'user' | 'assistant'; content: string }[];
+      provider?: string;
+    },
+    handlers: {
+      onThink: (text: string) => void;
+      onFinal: (data: AssistResult) => void;
+      onError: (message: string) => void;
+    }
+  ) => {
+    const token = localStorage.getItem('token');
+    const res = await fetch('/api/logs/assist', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok || !res.body) throw new Error(`请求失败(${res.status})`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop() || '';
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith('data:')) continue;
+        try {
+          const evt = JSON.parse(line.slice(5).trim());
+          if (evt.type === 'think') handlers.onThink(evt.text || '');
+          else if (evt.type === 'final') handlers.onFinal(evt.data);
+          else if (evt.type === 'error') handlers.onError(evt.message || 'AI 调用失败');
+        } catch {
+          // 忽略不完整分片
+        }
+      }
+    }
+  },
   stats: (params?: { projectId?: number; startDate?: string; endDate?: string }) =>
     request.get<LogStats>('/logs/stats', { params }),
+};
+
+/** 新版填报 AI 质量检查结果 */
+export interface AssistQuestion {
+  field: string;
+  question: string;
+  options: string[];
+}
+export interface AssistResult {
+  action: 'ask' | 'continue' | 'done';
+  score?: number | null;
+  summary?: string;
+  questions: AssistQuestion[];
+  result: {
+    /** 识别出的项目名称（多项目为数组，已与项目管理数据核对） */
+    projects?: string[];
+    content: string;
+    hours: number | null;
+    groups: { name: string; hours: number | null }[];
+  } | null;
+}
+
+// ==================== 今日待办（新填报流程） ====================
+export interface TodoItem {
+  id: number;
+  content: string;
+  status: 'pending' | 'done';
+  sort_order: number;
+}
+export interface TodoDaySummary {
+  todo_date: string;
+  total: number;
+  done: number;
+}
+
+export const todoApi = {
+  list: (date: string) => request.get<TodoItem[]>('/todos', { params: { date } }),
+  save: (data: { date: string; items: { content: string; status: string }[] }) =>
+    request.put<TodoItem[]>('/todos', data),
+  history: (days?: number) => request.get<TodoDaySummary[]>('/todos/history', { params: { days } }),
 };
 
 // ==================== 报告 ====================
@@ -109,7 +221,7 @@ export const reportApi = {
     scope: 'personal' | 'project' | 'group';
     targetUserId?: number;
     projectId?: number;
-    /** 小组报告：目标小组 ID（scope=group 时必填） */
+    /** 项目报告可指定小组，为该小组单独生成 */
     groupId?: number;
     date?: string;
     startDate?: string;
@@ -241,6 +353,54 @@ export const chatApi = {
   messages: (id: number) => request.get<ChatMessage[]>(`/chat/conversations/${id}/messages`),
   send: (id: number, data: { content: string; provider?: string; promptId?: number }) =>
     request.post(`/chat/conversations/${id}/messages`, data),
+  /**
+   * 发送消息（SSE 流式）：实时回调思考过程与正文增量
+   * onThink/onContent 为增量文本；onDone 返回保存后的完整消息；onError 返回错误信息
+   */
+  sendStream: async (
+    id: number,
+    data: { content: string; provider?: string; promptId?: number },
+    handlers: {
+      onThink: (text: string) => void;
+      onContent: (text: string) => void;
+      onDone: (msg: ChatMessage) => void;
+      onError: (message: string) => void;
+    }
+  ) => {
+    const token = localStorage.getItem('token');
+    const res = await fetch(`/api/chat/conversations/${id}/messages/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok || !res.body) throw new Error(`请求失败(${res.status})`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop() || '';
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith('data:')) continue;
+        try {
+          const evt = JSON.parse(line.slice(5).trim());
+          if (evt.type === 'think') handlers.onThink(evt.text || '');
+          else if (evt.type === 'content') handlers.onContent(evt.text || '');
+          else if (evt.type === 'done') handlers.onDone(evt.data);
+          else if (evt.type === 'error') handlers.onError(evt.message || 'AI 调用失败');
+        } catch {
+          // 忽略不完整分片
+        }
+      }
+    }
+  },
 };
 
 // ==================== 系统配置（管理员） ====================
@@ -310,6 +470,8 @@ export interface MenuVisibility {
   logsWrite: boolean;
   logs: boolean;
   logsAll: boolean;
+  /** 我的日志·新版（对话式填报产生的日志列表） */
+  logsMyV2?: boolean;
   projects: boolean;
   reports: boolean;
   chat: boolean;

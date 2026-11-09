@@ -52,7 +52,9 @@
           </template>
         </el-table-column>
         <el-table-column label="周期" width="180">
-          <template #default="{ row }">{{ row.period_start }} ~ {{ row.period_end }}</template>
+          <template #default="{ row }">
+            {{ formatDateOnly(row.period_start) }} ~ {{ formatDateOnly(row.period_end) }}
+          </template>
         </el-table-column>
         <el-table-column prop="generator_name" label="生成人" width="100" />
         <el-table-column label="AI" width="80">
@@ -88,7 +90,7 @@
           <div class="report-subject">
             {{ scopeTarget(r) }}
           </div>
-          <div class="report-period">{{ r.period_start }} ~ {{ r.period_end }}</div>
+          <div class="report-period">{{ formatDateOnly(r.period_start) }} ~ {{ formatDateOnly(r.period_end) }}</div>
         </div>
         <el-empty v-if="!loading && reports.length === 0" description="暂无报告" />
       </div>
@@ -141,6 +143,18 @@
           </el-select>
         </el-form-item>
 
+        <el-form-item v-if="generateForm.scope === 'project'" label="选择小组（可选，为该小组单独生成）">
+          <el-select
+            v-model="generateForm.groupId"
+            :placeholder="currentProjectGroups.length ? '不选则统计整个项目' : '该项目下暂无小组'"
+            :disabled="!currentProjectGroups.length"
+            clearable
+            style="width: 100%"
+          >
+            <el-option v-for="g in currentProjectGroups" :key="g.id" :label="g.name" :value="g.id" />
+          </el-select>
+        </el-form-item>
+
         <el-form-item
           v-if="generateForm.scope === 'personal' && canGenerateForOthers"
           label="为谁生成（默认为自己）"
@@ -190,7 +204,7 @@
           />
         </el-form-item>
 
-        <el-form-item v-if="generateForm.scope === 'project'" label="呈现方式">
+        <el-form-item v-if="generateForm.scope === 'project' && !generateForm.groupId" label="呈现方式">
           <el-radio-group v-model="generateForm.groupBy">
             <el-radio-button value="group">按小组分组</el-radio-button>
             <el-radio-button value="flat">汇总平铺</el-radio-button>
@@ -240,6 +254,25 @@
       </template>
     </el-dialog>
 
+    <!-- 生成中的动画提示框 -->
+    <el-dialog
+      v-model="genLoadingVisible"
+      title="AI 生成报告"
+      width="min(92vw, 420px)"
+      top="30vh"
+      :show-close="false"
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
+    >
+      <div class="review-loading">
+        <el-icon class="review-spin"><Loading /></el-icon>
+        <div class="review-loading-text">
+          <div class="review-loading-title">AI 正在生成{{ typeLabel }}…</div>
+          <div class="review-loading-step">{{ genStep }}</div>
+        </div>
+      </div>
+    </el-dialog>
+
     <!-- 报告详情对话框 -->
     <el-dialog v-model="detailVisible" title="报告详情" :width="isMobile ? '94%' : '760px'" top="4vh">
       <template v-if="currentReport">
@@ -251,7 +284,7 @@
             {{ scopeLabel(currentReport.scope) }}：{{ scopeTarget(currentReport) }}
           </el-descriptions-item>
           <el-descriptions-item label="周期">
-            {{ currentReport.period_start }} ~ {{ currentReport.period_end }}
+            {{ formatDateOnly(currentReport.period_start) }} ~ {{ formatDateOnly(currentReport.period_end) }}
           </el-descriptions-item>
         </el-descriptions>
         <div class="report-content">
@@ -321,7 +354,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { reportApi, projectApi, promptApi, chatApi, approvalApi } from '../../api';
 import { useUserStore } from '../../stores/user';
@@ -351,10 +384,39 @@ const localToday = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+const genLoadingVisible = ref(false);
+
+// 生成动作提示：轮换展示当前正在做的步骤
+const GEN_STEPS = [
+  '正在汇总周期内的日志数据…',
+  '正在读取项目与小组信息…',
+  'AI 正在撰写报告章节…',
+  '正在润色排版并生成结论…',
+];
+const genStep = ref(GEN_STEPS[0]);
+let genStepTimer: number | undefined;
+
+function startGenSteps() {
+  stopGenSteps();
+  let i = 0;
+  genStep.value = GEN_STEPS[0];
+  genStepTimer = window.setInterval(() => {
+    i = Math.min(i + 1, GEN_STEPS.length - 1);
+    genStep.value = GEN_STEPS[i];
+  }, 2600);
+}
+
+function stopGenSteps() {
+  if (genStepTimer) {
+    clearInterval(genStepTimer);
+    genStepTimer = undefined;
+  }
+}
 const reportType = ref<'weekly' | 'monthly'>('weekly');
 const generateForm = reactive({
   scope: 'personal' as 'personal' | 'project' | 'group',
   projectId: undefined as number | undefined,
+  /** 项目报告可指定小组（可选），为该小组单独生成 */
   groupId: undefined as number | undefined,
   targetUserId: undefined as number | undefined,
   periodMode: 'auto' as 'auto' | 'custom',
@@ -375,7 +437,9 @@ function scopeTagType(s: string) {
 }
 
 function scopeTarget(row: any) {
-  if (row.scope === 'project') return row.project_name;
+  if (row.scope === 'project') {
+    return row.group_name ? `${row.project_name} · ${row.group_name}` : row.project_name;
+  }
   if (row.scope === 'group') return row.group_name || row.project_name;
   return row.target_name || '我';
 }
@@ -406,6 +470,19 @@ const ledGroups = computed(() => {
 
 const canGenerateGroup = computed(() => ledGroups.value.length > 0);
 
+// 当前所选项目的小组（项目报告可为单个小组生成）——随所选项目联动
+const currentProjectGroups = computed(
+  () => projects.value.find((p) => p.id === generateForm.projectId)?.groups || []
+);
+
+// 切换项目时清空已选小组，避免小组与项目不匹配
+watch(
+  () => generateForm.projectId,
+  () => {
+    generateForm.groupId = undefined;
+  }
+);
+
 // 权限范围内成员（可为他人生成个人报告）
 const canGenerateForOthers = computed(() => {
   const role = userStore.user?.role;
@@ -424,6 +501,11 @@ const visibleMembers = computed(() => {
 
 function formatTime(t: string) {
   return new Date(t).toLocaleString('zh-CN', { hour12: false });
+}
+
+/** 周期起止为 ISO 时间戳，仅展示日期部分 */
+function formatDateOnly(t: string) {
+  return String(t).slice(0, 10);
 }
 
 // ==================== 编辑与跨周审批 ====================
@@ -529,14 +611,21 @@ async function handleGenerate() {
     startDate = generateForm.customRange[0];
     endDate = generateForm.customRange[1];
   }
+  // 旧版"小组报告"选项只选了小组，这里按其归属补齐项目，服务端统一按"项目 + 小组"生成
+  const projectId =
+    generateForm.scope === 'group'
+      ? ledGroups.value.find((g) => g.groupId === generateForm.groupId)?.projectId
+      : generateForm.projectId;
   generating.value = true;
+  genLoadingVisible.value = true;
+  startGenSteps();
   try {
     const res = await reportApi.generate({
       type: reportType.value,
       scope: generateForm.scope,
       targetUserId: generateForm.targetUserId,
-      projectId: generateForm.projectId,
-      groupId: generateForm.scope === 'group' ? generateForm.groupId : undefined,
+      projectId,
+      groupId: generateForm.scope === 'personal' ? undefined : generateForm.groupId,
       date: generateForm.periodMode === 'auto' ? generateForm.date : undefined,
       startDate,
       endDate,
@@ -546,11 +635,14 @@ async function handleGenerate() {
     });
     ElMessage.success('报告生成成功');
     generateVisible.value = false;
+    genLoadingVisible.value = false;
     currentReport.value = res.data;
     detailVisible.value = true;
     loadReports();
   } finally {
     generating.value = false;
+    stopGenSteps();
+    genLoadingVisible.value = false;
   }
 }
 
@@ -709,5 +801,56 @@ onMounted(async () => {
   font-size: 12px;
   color: var(--text-secondary);
   line-height: 1.5;
+}
+
+/* 生成中的动画提示（与日志质检加载一致） */
+.review-loading {
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 10px 0;
+}
+
+.review-spin {
+  font-size: 38px;
+  color: var(--primary-color, #409eff);
+  animation: report-rotate 1s linear infinite;
+}
+
+@keyframes report-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.review-loading-text {
+  text-align: center;
+}
+
+.review-loading-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.review-loading-step {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  animation: report-step-fade 0.5s ease;
+}
+
+@keyframes report-step-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 </style>

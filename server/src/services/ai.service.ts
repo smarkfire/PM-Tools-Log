@@ -126,3 +126,114 @@ export async function chat(
     clearTimeout(timeout);
   }
 }
+
+/**
+ * 调用 AI 对话接口（流式）：逐段产出结构化增量（OpenAI 兼容 SSE）
+ * - type 'reasoning'：模型思考过程增量（delta.reasoning_content，模型支持时才有）
+ * - type 'content'：正文内容增量
+ * 传入 options.meta 时，流正常结束后记录一次用量（部分网关不透传 usage，token 记空、耗时照记）
+ */
+export async function* chatStream(
+  provider: AiProvider,
+  messages: ChatMessage[],
+  options?: {
+    temperature?: number;
+    maxTokens?: number;
+    override?: ProviderOverride;
+    /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
+    meta?: { userId?: number; feature: AiFeature };
+  }
+): AsyncGenerator<{ type: 'reasoning' | 'content'; text: string }> {
+  const cfg = options?.override ?? getEnvConfig(provider);
+  if (!cfg.apiKey) {
+    throw new Error(
+      `${provider === 'qwen' ? '通义千问' : 'DeepSeek'} 未配置 API Key：请在"个人设置-AI 配置"填写自己的 Key，或联系管理员在系统设置中配置`
+    );
+  }
+
+  const body: Record<string, unknown> = {
+    model: cfg.model,
+    messages,
+    stream: true,
+    temperature: options?.temperature ?? 0.7,
+  };
+  if (options?.maxTokens) {
+    body.max_tokens = options.maxTokens;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), env.ai.timeoutMs);
+  const startedAt = Date.now();
+  const usage: ChatUsage = {};
+  let completed = false;
+  let failure: Error | undefined;
+
+  try {
+    const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cfg.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`AI 接口调用失败(${res.status}): ${errText.slice(0, 200)}`);
+    }
+    if (!res.body) {
+      throw new Error('AI 未返回流式内容');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        const payload = t.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const obj = JSON.parse(payload);
+          // 流式响应末尾可能带 usage（部分网关不返回）
+          if (obj.usage) Object.assign(usage, obj.usage as ChatUsage);
+          const delta = obj.choices?.[0]?.delta;
+          const reasoning = delta?.reasoning_content;
+          const content = delta?.content;
+          if (reasoning) yield { type: 'reasoning', text: reasoning as string };
+          if (content) yield { type: 'content', text: content as string };
+        } catch {
+          // 忽略不完整分片
+        }
+      }
+    }
+    completed = true;
+  } catch (err) {
+    failure = err as Error;
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+    if (options?.meta && (completed || failure)) {
+      await recordUsage({
+        userId: options.meta.userId,
+        feature: options.meta.feature,
+        provider,
+        model: cfg.model,
+        promptTokens: usage.prompt_tokens ?? null,
+        completionTokens: usage.completion_tokens ?? null,
+        totalTokens: usage.total_tokens ?? null,
+        durationMs: Date.now() - startedAt,
+        status: failure ? 'failed' : 'success',
+        error: failure?.message,
+      });
+    }
+  }
+}

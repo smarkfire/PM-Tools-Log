@@ -12,7 +12,7 @@ import ExcelJS from 'exceljs';
 import { queryMany, queryOne } from '../config/db';
 import { success, fail } from '../utils/response';
 import { getDataScope } from '../services/permission.service';
-import { chat, AiProvider } from '../services/ai.service';
+import { chat, chatStream, AiProvider, ChatMessage } from '../services/ai.service';
 import { getUserAiConfig } from '../services/config.service';
 import { getEffectivePrompt } from '../services/prompt.service';
 
@@ -107,7 +107,11 @@ async function buildLogListConditions(
     }
   }
 
-  const { projectId, userId, startDate, endDate, keyword } = q;
+  const { projectId, userId, startDate, endDate, keyword, source } = q;
+  if (source) {
+    params.push(String(source));
+    conditions.push(`wl.source = $${params.length}`);
+  }
   if (projectId) {
     params.push(parseInt(projectId as string, 10));
     conditions.push(`wl.project_id = $${params.length}`);
@@ -313,14 +317,16 @@ export async function getLog(req: Request, res: Response) {
  */
 export async function saveLog(req: Request, res: Response) {
   const userId = req.authUser!.id;
-  const { logDate, projectId, content, optimizedContent, aiProvider, hours, groups } =
+  const { logDate, projectId, content, optimizedContent, aiProvider, hours, groups, source, aiScore } =
     req.body || {};
   if (!logDate || !content?.trim()) {
     res.status(400).json(fail('日志日期和内容为必填项'));
     return;
   }
-  // 所属项目必填
-  if (!projectId) {
+  // 所属项目：旧版填报必填；新版（source=v2）一天一条日志，项目信息在日志内容中，允许为空
+  const isV2 = source === 'v2';
+  const scoreValue = typeof aiScore === 'number' && aiScore >= 0 && aiScore <= 100 ? Math.round(aiScore) : null;
+  if (!isV2 && !projectId) {
     res.status(400).json(fail('所属项目为必填项'));
     return;
   }
@@ -388,9 +394,18 @@ export async function saveLog(req: Request, res: Response) {
     }
     const updated = await queryOne(
       `UPDATE work_logs SET content = $1, optimized_content = $2, ai_provider = $3,
-         hours = $4, project_id = $5, updated_at = NOW()
-       WHERE id = $6 RETURNING *`,
-      [content, optimizedContent || null, aiProvider || null, hours || null, projectId || null, existing.id]
+         hours = $4, project_id = $5, source = $6, ai_score = $7, updated_at = NOW()
+       WHERE id = $8 RETURNING *`,
+      [
+        content,
+        optimizedContent || null,
+        aiProvider || null,
+        hours || null,
+        projectId || null,
+        isV2 ? 'v2' : 'v1',
+        scoreValue,
+        existing.id,
+      ]
     );
     if (groupsProvided) {
       await syncLogGroups(existing.id, groups, hours ?? null);
@@ -399,9 +414,19 @@ export async function saveLog(req: Request, res: Response) {
     return;
   }
   const created = await queryOne(
-    `INSERT INTO work_logs (user_id, project_id, log_date, content, optimized_content, ai_provider, hours)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-    [userId, projectId || null, logDate, content, optimizedContent || null, aiProvider || null, hours || null]
+    `INSERT INTO work_logs (user_id, project_id, log_date, content, optimized_content, ai_provider, hours, source, ai_score)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+    [
+      userId,
+      projectId || null,
+      logDate,
+      content,
+      optimizedContent || null,
+      aiProvider || null,
+      hours || null,
+      isV2 ? 'v2' : 'v1',
+      scoreValue,
+    ]
   );
   if (groupsProvided) {
     await syncLogGroups(created!.id, groups, hours ?? null);
@@ -473,6 +498,293 @@ export async function optimizeLog(req: Request, res: Response) {
 }
 
 /**
+ * 新版填报：对话式生成 + 质量检查 + 优化（多轮澄清）
+ * POST /api/logs/assist
+ * body: { date, projectId, todos, draft, history, provider }
+ * 返回: { action: 'ask' | 'done', questions, result }
+ */
+export async function assistLog(req: Request, res: Response) {
+  const userId = req.authUser!.id;
+  const { date, todos, draft, history, provider } = req.body || {};
+  const aiProvider: AiProvider = provider === 'deepseek' ? 'deepseek' : 'qwen';
+
+  const me = await queryOne<{ display_name: string }>(
+    'SELECT display_name FROM users WHERE id = $1',
+    [userId]
+  );
+  const displayName = me?.display_name || '我';
+
+  // 用户参与的全部项目及各项目小组（供 AI 核对名称，保证与项目管理数据一致）
+  const myProjects = await queryMany<{ name: string; groups: string | null }>(
+    `SELECT p.name,
+       (SELECT string_agg(pg.name, '、' ORDER BY pg.id) FROM project_groups pg WHERE pg.project_id = p.id) AS groups
+     FROM projects p
+     JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
+     ORDER BY p.id`,
+    [userId]
+  );
+  const projectText = myProjects.length
+    ? myProjects.map((p) => `- ${p.name}${p.groups ? `（小组：${p.groups}）` : '（未分组）'}`).join('\n')
+    : '（未参与任何项目）';
+
+  // 近 7 天历史日志（优化稿优先），供 AI 参考措辞与延续性
+  const recentLogs = await queryMany<{
+    log_date: string;
+    optimized_content: string | null;
+    content: string;
+  }>(
+    `SELECT log_date, optimized_content, content FROM work_logs
+     WHERE user_id = $1 ORDER BY log_date DESC LIMIT 7`,
+    [userId]
+  );
+  const recentText = recentLogs.length
+    ? recentLogs
+        .map((l) => `- ${l.log_date}：${(l.optimized_content || l.content || '').slice(0, 500)}`)
+        .join('\n')
+    : '（暂无历史日志）';
+
+  const todoText =
+    (Array.isArray(todos) ? todos : [])
+      .map(
+        (t: any, i: number) =>
+          `${i + 1}. ${t?.status === 'done' ? '[已完成]' : '[未完成]'} ${String(t?.content || '').trim()}`
+      )
+      .join('\n') || '（无待办，请根据用户补充生成）';
+
+  const context = [
+    `【用户信息】姓名：${displayName}；日志日期：${date || '今天'}`,
+    `【参与的项目与小组】（日志中出现的项目名、小组名必须与此清单完全一致，不得使用别名、简写或自行创造）\n${projectText}`,
+    `【今日待办】\n${todoText}`,
+    draft ? `【用户补充】${draft}` : '',
+    `【历史日志参考】\n${recentText}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const systemPrompt = await getEffectivePrompt(userId, 'log_review');
+  if (!systemPrompt) {
+    res.status(500).json(fail('系统提示词未配置，请联系管理员初始化'));
+    return;
+  }
+
+  const historyMsgs = (Array.isArray(history) ? history : [])
+    .filter((h: any) => h && (h.content || h.role === 'assistant'))
+    .map(
+      (h: any) =>
+        ({
+          role: h.role === 'assistant' ? 'assistant' : 'user',
+          content: String(h.content || ''),
+        }) as ChatMessage
+    );
+
+  const messages: ChatMessage[] = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: context },
+    ...historyMsgs,
+  ];
+
+  const userAiConfig = await getUserAiConfig(userId);
+
+  // SSE 流式输出：先实时推送思考过程（think），AI 完整返回后解析并推送结构化结果
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  const SEP = '===JSON===';
+
+  let full = '';
+  let sentThink = 0; // 已推送的思考文本长度
+  try {
+    for await (const chunk of chatStream(aiProvider, messages, {
+      temperature: 0.3,
+      override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      meta: { userId, feature: 'log_optimize' },
+    })) {
+      // 模型原生思考流（reasoning_content）：直接推送给前端展示
+      if (chunk.type === 'reasoning') {
+        send({ type: 'think', text: chunk.text });
+        continue;
+      }
+      full += chunk.text;
+      const sepIdx = full.indexOf(SEP);
+      const thinkEnd = sepIdx >= 0 ? sepIdx : full.length;
+      if (thinkEnd > sentThink) {
+        send({ type: 'think', text: full.slice(sentThink, thinkEnd) });
+        sentThink = thinkEnd;
+      }
+    }
+    const sepIdx = full.indexOf(SEP);
+    const jsonText = sepIdx >= 0 ? full.slice(sepIdx + SEP.length) : full;
+    const parsed = parseAssistResult(jsonText);
+    // 程序化兜底：AI 判定完成但日志缺小组三级标题时，强制转为提问（不依赖模型自觉遵守提示词）
+    if (parsed.action === 'done' && parsed.result) {
+      const content: string = parsed.result.content || '';
+      const projectsInLog = parsed.result.projects || [];
+      const hasGroupTitle = /###\s*(?:小组名称\s*[:：])/.test(content);
+      if (!hasGroupTitle && projectsInLog.length > 0) {
+        const candidateGroups = new Set<string>();
+        for (const pn of projectsInLog) {
+          const p = myProjects.find((mp) => mp.name === pn);
+          if (p?.groups) p.groups.split('、').forEach((g) => g.trim() && candidateGroups.add(g.trim()));
+        }
+        if (candidateGroups.size > 0) {
+          parsed.action = 'continue';
+          parsed.questions = [
+            {
+              field: 'group',
+              question: '日志缺少小组信息：这项工作属于哪个小组？',
+              options: [...candidateGroups],
+            },
+          ];
+          parsed.result = null;
+        }
+      }
+    }
+    send({ type: 'final', data: parsed });
+  } catch (e: any) {
+    send({ type: 'error', message: e?.message || 'AI 调用失败' });
+  }
+  send({ type: 'end' });
+  res.end();
+}
+
+/**
+ * 新版填报：保存前二次质检（只打分 + 给修改建议，不改写日志）
+ * POST /api/logs/assist/review
+ * body: { date, content, provider }
+ * 返回: { score, summary, suggestions }
+ */
+export async function reviewLog(req: Request, res: Response) {
+  const userId = req.authUser!.id;
+  const { date, content, provider } = req.body || {};
+  if (!content || !String(content).trim()) {
+    res.status(400).json(fail('日志内容为空，无法质检'));
+    return;
+  }
+
+  const systemPrompt = await getEffectivePrompt(userId, 'log_review');
+  if (!systemPrompt) {
+    res.status(500).json(fail('系统提示词未配置，请联系管理员初始化'));
+    return;
+  }
+
+  const me = await queryOne<{ display_name: string }>(
+    'SELECT display_name FROM users WHERE id = $1',
+    [userId]
+  );
+  const displayName = me?.display_name || '我';
+  const userAiConfig = await getUserAiConfig(userId);
+
+  // 未显式指定模型时，自动选择已配置 Key 的模型（默认千问，未配置则回退 DeepSeek）
+  let aiProvider: AiProvider = provider === 'deepseek' ? 'deepseek' : 'qwen';
+  if (provider !== 'deepseek' && provider !== 'qwen') {
+    aiProvider = userAiConfig.qwen.apiKey ? 'qwen' : 'deepseek';
+  }
+
+  const messages: ChatMessage[] = [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: [
+        '【任务模式：保存前二次质检】这次不要生成、也不要改写日志，只对下面这篇已确认的日志终稿做一次质量复检。',
+        '按系统提示词中的《好日志规范》与评分标准打分：先在思考中逐项计算（结构层级 X/10、投入时长 X/10、明日计划 X/10、问题风险 X/10、事项质量 X/60），score 为各项之和。',
+        '重要：同一篇日志只要内容相同，无论评多少次都必须得到相同分数——检查与打分尺度与生成日志时的质检完全一致，不要因为"复检"而额外从严。',
+        '然后给出具体、可执行的修改建议（完全达标则给出通过结论）。',
+        '思考过程后，用一行 ===JSON=== 分隔，输出 JSON：',
+        '{"score":分数,"summary":"一句话总评","suggestions":["建议1","建议2"]}',
+        '要求：score 为 0~100 整数；suggestions 每条具体到条目与改法（引用原文说明改哪里、怎么改），最多 5 条，完全达标可为空数组；不要输出日志改写稿。',
+        '',
+        `【作者】${displayName}；【日志日期】${date || '今天'}`,
+        '【日志终稿】',
+        String(content),
+      ].join('\n'),
+    },
+  ];
+
+  try {
+    const full = await chat(aiProvider, messages, {
+      temperature: 0, // 复检要求确定性：同一篇日志多次评分应得到相同分数
+      override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      meta: { userId, feature: 'log_optimize' },
+    });
+    const SEP = '===JSON===';
+    const sepIdx = full.indexOf(SEP);
+    const jsonText = sepIdx >= 0 ? full.slice(sepIdx + SEP.length) : full;
+    let text = jsonText.trim();
+    const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence) text = fence[1].trim();
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) text = text.slice(start, end + 1);
+    let score: number | null = null;
+    let summary = '';
+    let suggestions: string[] = [];
+    try {
+      const obj = JSON.parse(text);
+      score = typeof obj.score === 'number' ? Math.min(100, Math.max(0, Math.round(obj.score))) : null;
+      summary = String(obj.summary || '');
+      suggestions = Array.isArray(obj.suggestions)
+        ? obj.suggestions.map((s: unknown) => String(s)).filter(Boolean).slice(0, 5)
+        : [];
+    } catch {
+      // 解析失败：把思考过程截取为总评，避免整次质检作废
+      summary = (sepIdx >= 0 ? full.slice(0, sepIdx) : full).trim().slice(0, 300) || 'AI 返回格式异常，请参考对话区检查结果判断';
+    }
+    res.json(success({ score, summary, suggestions }));
+  } catch (e: any) {
+    res.status(500).json(fail(e?.message || 'AI 调用失败'));
+  }
+}
+
+/** 解析 AI 返回的 JSON（容错：剥离围栏 / 多余文字） */
+function parseAssistResult(raw: string): {
+  action: 'continue' | 'done';
+  score: number | null;
+  summary: string;
+  questions: { field: string; question: string; options: string[] }[];
+  result: { project?: string; content: string; hours: number | null; groups: { name: string; hours: number | null }[]; projects: string[] } | null;
+} {
+  let text = raw.trim();
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) text = fence[1].trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) text = text.slice(start, end + 1);
+  try {
+    const obj = JSON.parse(text);
+    const questions = Array.isArray(obj.questions) ? obj.questions : [];
+    const result = obj.action === 'done' && obj.result ? obj.result : null;
+    return {
+      action: obj.action === 'done' ? 'done' : 'continue',
+      score: typeof obj.score === 'number' ? Math.round(obj.score) : null,
+      summary: String(obj.summary || ''),
+      questions,
+      result: result
+        ? {
+            project: typeof result.project === 'string' ? result.project : '',
+            content: String(result.content || ''),
+            hours: typeof result.hours === 'number' ? result.hours : null,
+            groups: Array.isArray(result.groups) ? result.groups : [],
+            projects: Array.isArray(result.projects) ? result.projects.map(String) : [],
+          }
+        : null,
+    };
+  } catch {
+    // 解析失败：降级为最终结果，把原文当日志内容
+    return {
+      action: 'done',
+      score: null,
+      summary: 'AI 结果解析失败，已将原文作为日志内容',
+      questions: [],
+      result: { project: '', content: raw, hours: null, groups: [], projects: [] },
+    };
+  }
+}
+
+/**
  * 日志统计（工作台/报表用）
  * GET /api/logs/stats?projectId=&startDate=&endDate=
  */
@@ -531,12 +843,81 @@ export async function logStats(req: Request, res: Response) {
     params
   );
 
+  // 平均质检分（忽略未评分的空值，四舍五入取整）
+  const avgScore = await queryOne<{ avg: number | null }>(
+    `SELECT ROUND(AVG(wl.ai_score))::int AS avg FROM work_logs wl ${whereClause}`,
+    params
+  );
+
+  // 近 7 日填写趋势（按数据权限范围）
+  const trendWhere = whereClause
+    ? `${whereClause} AND wl.log_date >= CURRENT_DATE - INTERVAL '6 days'`
+    : `WHERE wl.log_date >= CURRENT_DATE - INTERVAL '6 days'`;
+  const trend7d = await queryMany(
+    `SELECT wl.log_date::text AS date, COUNT(*)::int AS cnt
+     FROM work_logs wl ${trendWhere}
+     GROUP BY wl.log_date ORDER BY wl.log_date`,
+    params
+  );
+
+  // 本人本周填写进度（行动导向，不随数据权限范围变化——管理者自己也要填日志）
+  const weekFilled = await queryOne<{ cnt: number }>(
+    `SELECT COUNT(DISTINCT wl.log_date)::int AS cnt FROM work_logs wl
+     WHERE wl.user_id = $1 AND wl.log_date >= date_trunc('week', CURRENT_DATE)::date AND wl.log_date <= CURRENT_DATE`,
+    [currentUserId]
+  );
+
+  // 本人今日得分（个人视图）
+  const todayScore = await queryOne<{ score: number | null }>(
+    `SELECT wl.ai_score AS score FROM work_logs wl
+     WHERE wl.user_id = $1 AND wl.log_date = CURRENT_DATE ORDER BY wl.id DESC LIMIT 1`,
+    [currentUserId]
+  );
+
+  // 今日已填人数（团队视图）
+  const todayUsers = await queryOne<{ cnt: number }>(
+    `SELECT COUNT(DISTINCT wl.user_id)::int AS cnt FROM work_logs wl ${whereClause ? whereClause + ' AND' : 'WHERE'} wl.log_date = CURRENT_DATE`,
+    params
+  );
+
   res.json(
     success({
+      // 视图类型：管理员/项目经理/小组长看团队，普通成员看个人
+      scopeType: scope.type === 'self' ? 'self' : 'team',
       total: total?.cnt || 0,
       today: today?.cnt || 0,
       activeUsers: activeUsers?.cnt || 0,
+      avgScore: avgScore?.avg ?? null,
+      todayScore: todayScore?.score ?? null,
+      todayUsers: todayUsers?.cnt || 0,
+      weekProgress: {
+        filled: weekFilled?.cnt || 0,
+        total: weekdayFillTarget(),
+      },
+      trend7d,
       byProject,
     })
   );
+}
+
+/** 本周应填日志的目标天数（周一到今天/周五之间的工作日数，周末记为 5） */
+function weekdayFillTarget(): number {
+  const now = new Date();
+  const day = now.getDay(); // 0=周日 6=周六
+  const monday = new Date(now);
+  monday.setDate(now.getDate() + (day === 0 ? -6 : 1 - day));
+  monday.setHours(0, 0, 0, 0);
+  const friday = new Date(monday);
+  friday.setDate(monday.getDate() + 4);
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const end = today < friday ? today : friday;
+  let total = 0;
+  const cur = new Date(monday);
+  while (cur <= end) {
+    const d = cur.getDay();
+    if (d !== 0 && d !== 6) total++;
+    cur.setDate(cur.getDate() + 1);
+  }
+  return Math.max(total, 1);
 }

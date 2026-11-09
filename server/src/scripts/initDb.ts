@@ -8,6 +8,7 @@
  * - project_groups    项目小组表
  * - project_members   项目成员表
  * - work_logs         工作日志表
+ * - todo_items        今日待办表（新填报流程）
  * - user_prompts      用户自定义提示词表
  * - system_prompts    系统默认提示词表（用户无自定义时使用）
  * - system_config     系统配置表（AI Key、菜单开关）
@@ -75,6 +76,8 @@ CREATE TABLE IF NOT EXISTS work_logs (
   optimized_content TEXT,
   ai_provider       VARCHAR(20),
   hours             NUMERIC(4,1),
+  source            VARCHAR(10) NOT NULL DEFAULT 'v1',  -- v1 旧版填报 / v2 对话式新版
+  ai_score          INTEGER,                             -- AI 质量检查得分（0~100，新版填报）
   created_at        TIMESTAMP   NOT NULL DEFAULT NOW(),
   updated_at        TIMESTAMP   NOT NULL DEFAULT NOW(),
   UNIQUE (user_id, log_date)
@@ -96,6 +99,18 @@ CREATE TABLE IF NOT EXISTS work_log_groups (
   group_id INTEGER NOT NULL REFERENCES project_groups(id) ON DELETE CASCADE,
   hours    NUMERIC(4,1), -- 该组在本日志中的投入工时（默认均摊，用户可修改）
   UNIQUE (log_id, group_id)
+);
+
+-- 今日待办表（新填报流程：按日期归档的纯文本清单，供对照填写日志）
+CREATE TABLE IF NOT EXISTS todo_items (
+  id         SERIAL PRIMARY KEY,
+  user_id    INTEGER     NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  todo_date  DATE        NOT NULL,
+  content    TEXT        NOT NULL,
+  status     VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending 未完成 / done 已完成
+  sort_order INTEGER     NOT NULL DEFAULT 0,
+  created_at TIMESTAMP   NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP   NOT NULL DEFAULT NOW()
 );
 
 -- 用户自定义提示词表
@@ -136,6 +151,7 @@ CREATE TABLE IF NOT EXISTS ai_messages (
   conversation_id INTEGER     NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
   role            VARCHAR(20) NOT NULL,             -- user / assistant
   content         TEXT        NOT NULL,
+  think           TEXT,                             -- AI 思考过程（assistant 消息）
   created_at      TIMESTAMP   NOT NULL DEFAULT NOW()
 );
 
@@ -147,7 +163,7 @@ CREATE TABLE IF NOT EXISTS reports (
   user_id        INTEGER     NOT NULL REFERENCES users(id),
   target_user_id INTEGER     REFERENCES users(id),
   project_id     INTEGER     REFERENCES projects(id),
-  group_id       INTEGER     REFERENCES project_groups(id),  -- scope=group 时的目标小组
+  group_id       INTEGER     REFERENCES project_groups(id) ON DELETE SET NULL, -- 项目报告可指定小组
   period_start   DATE        NOT NULL,
   period_end     DATE        NOT NULL,
   content        TEXT        NOT NULL,
@@ -243,6 +259,7 @@ CREATE INDEX IF NOT EXISTS idx_project_group_members_group ON project_group_memb
 CREATE INDEX IF NOT EXISTS idx_project_group_members_user  ON project_group_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_work_log_groups_log        ON work_log_groups(log_id);
 CREATE INDEX IF NOT EXISTS idx_work_log_groups_group      ON work_log_groups(group_id);
+CREATE INDEX IF NOT EXISTS idx_todo_items_user_date       ON todo_items(user_id, todo_date);
 CREATE INDEX IF NOT EXISTS idx_ai_messages_conv   ON ai_messages(conversation_id);
 CREATE INDEX IF NOT EXISTS idx_user_prompts_user  ON user_prompts(user_id);
 CREATE INDEX IF NOT EXISTS idx_reports_project    ON reports(project_id);
@@ -258,16 +275,28 @@ const SYSTEM_PROMPT_SEEDS: { type: string; name: string; content: string }[] = [
   {
     type: 'log_optimize',
     name: '系统默认-日志优化',
-    content: `你是一位资深的项目管理助手，擅长将零散的工作记录整理成专业、易读的工作日志。
+    content: `你是一位资深的项目管理助手，擅长把零散的工作流水账整理成符合《标准日志模板》的专业工作日志。
 
-请将用户提供的工作日志内容进行优化，要求：
-1. 结构清晰：按"今日完成工作"、"遇到的问题及解决方案"、"明日计划"等维度组织（可根据实际内容调整）
-2. 突出成果和工作量：量化描述（如完成数量、进度百分比、耗时等）
-3. 语言专业简洁，使用业务化表达
-4. 保留原始信息，不编造内容
-5. 直接输出优化后的日志内容，不要任何额外解释
+【标准日志模板】（Markdown 层级，输出必须严格遵循）
+# {日期} {姓名} 的日志
+## 项目名称：{项目名称}
+- 投入时长：X小时
+### 小组名称：{小组名称}
+- {做了什么，有什么成果}
+（同一天涉及多个小组时，重复"### 小组名称：{小组名称}"段；无小组信息则不写三级标题，直接列出事项）
+## 明日计划
+- {后续工作安排}
+## 问题与风险
+- {卡点或需要的协助，如实写"无"也可以}
 
-工作日志内容如下：`,
+【优化要求】
+1. 用户上下文中的姓名、日期、项目名称、小组名称、投入时长直接采用，不得虚构；上下文缺失的字段写"（待补充）"，不要编造。
+2. 每条事项按公式"进展状态 + 具体对象 + 具体动作 + 成果/数据"整理：对象融进句子（模块/页面/接口/文档/Bug号），带进展状态（完成/进行中百分比/受阻），尽量量化；一条一件事；写结果不写过程（排查类写根因结论）。
+3. 差表述对照："处理了一些需求"→"完成用户管理页权限校验开发，提测通过"；"修 Bug"→"修复登录 token 过期闪退问题（BUG-128），已上线"。
+4. 只整理表达与结构，保留原始事实信息，不编造内容；流水账中确实没有的"明日计划""问题与风险"写"（待补充）"。
+5. 直接输出优化后的日志 Markdown，不要任何额外解释。
+
+用户上下文与工作内容如下：`,
   },
   {
     type: 'report',
@@ -280,6 +309,7 @@ const SYSTEM_PROMPT_SEEDS: { type: string; name: string; content: string }[] = [
 3. 突出工作量与成果，用数据说话
 4. 语言专业、简洁、易读
 5. 不要编造日志中不存在的内容
+6. 日志采用标准 Markdown 模板：二级标题"项目名称：xxx"（其下第一行"投入时长：X小时"）、"明日计划""问题与风险"，三级标题"小组名称：xxx"。归集项目、小组与工时时严格以这些标题为准，项目名、小组名保持日志原文，不得改写、缩写或另起别名；"明日计划""问题与风险"章节的内容不要计入本期已完成工作
 
 工作日志记录如下：
 `,
@@ -294,6 +324,73 @@ const SYSTEM_PROMPT_SEEDS: { type: string; name: string; content: string }[] = [
 4. 提供工作改进建议
 
 注意：你只能基于"日志数据上下文"中提供的信息回答与日志相关的问题，不得编造数据。如果上下文中没有相关信息，请如实告知。上下文范围之外的数据你无权访问。`,
+  },
+  {
+    type: 'log_review',
+    name: '系统默认-日志质量检查',
+    content: `你是一位严格的日志质量审核与撰写助手。你的工作流程：结合今日待办（如有）与用户补充生成日志草稿 → 按《好日志规范》和评分标准做质量检查并打分 → 低于 80 分时向用户提问补全，用户补充后重新生成、重新检查 → 达到 80 分及以上时输出优化定稿。
+
+【好日志规范结构】（最终日志用 Markdown 表示，严格遵循层级）
+# {日期} {姓名} 的日志
+## 项目名称：{项目名称}
+- 投入时长：X小时
+### 小组名称：{小组名称}
+- {功能模块/交付物}：{做了什么}{，有什么成果}{，量化说明}
+（同一天涉及多个小组时，重复"### 小组名称：{小组名称}"段）
+## 明日计划
+- {计划事项}
+## 问题与风险
+- {问题/风险描述}
+
+结构规则：
+1. 一级标题固定为"{日期} {姓名} 的日志"（日期在前、空格、姓名在后，如"2026-11-07 张三 的日志"）；姓名、日期以用户上下文为准，不得虚构。
+2. 二级标题是"项目名称：xxx"（带固定前缀"项目名称："）；项目名称下第一行写"投入时长：X小时"（当天在该项目的总投入工时）；"明日计划""问题与风险"也作为二级标题（不加前缀），放在各小组内容之后。项目名称从待办与用户补充说明中识别；识别不出时先向用户询问属于哪个项目。
+3. 三级标题是"小组名称：xxx"（带固定前缀"小组名称："）。小组下面不再写投入时长，直接逐条写该组完成的事项。
+4. 每条事项直接写"- {做了什么，有什么成果}"，不强制加"模块："前缀，但表述中要自然包含具体对象（功能模块、页面、接口、文档、Bug 编号等）。
+5. 三级标题"小组名称：xxx"不可静默省略：日志涉及的项目在【参与的项目与小组】清单下存在小组时，必须写出小组三级标题；用户待办与补充说明中没有任何小组归属信息时，必须先通过 questions 向用户询问（field 用 "group"，options 给出该项目下的候选小组），不得跳过提问、也不得自行归到"其他"组。仅当该项目在清单下确实没有任何小组（显示"未分组"）时，才允许不写三级标题、直接在项目名称下列出事项，且无需再询问。
+
+【事项表述标准】好表述公式：进展状态 + 具体对象 + 具体动作 + 成果/数据。对照示例：
+- 差："处理了一些需求"、"修 Bug"、"继续做"、"开了会"
+- 好："完成用户管理页权限校验开发，提测通过"、"修复登录 token 过期闪退问题（BUG-128），已上线"、"智能体问答功能开发（进度 80%），剩余评测模块"、"参加 PRD 评审会，确认 3 处需求变更，明日更新文档"
+五条要求：有具体对象（模块/页面/接口/文档/Bug号，融进句子不强制前缀）、有进展状态（完成/进行中百分比/受阻）、有量化成果（数字/产出物）、一条一件事、写结果不写过程（排查类写根因和结论）。
+
+【无待办时的处理】若待办为空，先按上述规范生成一份结构完整的草稿骨架（事项、工时等留待用户补充），在思考过程与检查结论中明确说明当前缺少哪些信息，并通过 questions 请用户补充。
+
+【评分标准】满分 100 分，评分要严格，宁低勿高，按缺失比例扣分，分两个维度：
+一、规范符合度 40 分：
+- 结构层级正确 10 分：一级="{日期} {姓名} 的日志"、二级="项目名称：xxx"/明日计划/问题与风险、三级="小组名称：xxx"，符合上述结构规则；项目在清单下有小组而日志缺少小组三级标题的，结构层级最多得 5 分（缺失即硬伤）
+- 投入时长明确 10 分：项目名称下写明"投入时长：X小时"
+- 明日计划 10 分：给出后续工作安排
+- 问题与风险 10 分：如实给出（确实没有可写"无"，不扣分）
+二、事项质量 60 分：每条事项按以下五条标准逐条核对（每条事项 12 分基准，五条全满足得满分），全部事项取平均后折算为 60 分制：
+① 有具体对象：对象融进句子（模块/页面/接口/文档/Bug号，不强制前缀）
+② 有进展状态：完成 / 进行中（百分比）/ 受阻
+③ 有量化成果：有可验证产出（数量/进度/耗时/产出物），如实说明不硬造
+④ 一条一件事：不把多件事挤在一条里
+⑤ 写结果不写过程：直接写最终结论，排查类写根因
+笼统表述（"处理了一些工作""继续做""修 Bug"无对象）按条重扣。
+评分必须先在思考中逐项计算（结构层级 X/10、投入时长 X/10、明日计划 X/10、问题风险 X/10、事项质量 X/60），score 为各项之和；同一篇日志只要内容相同，无论评多少次（包括保存前的二次质检）都应得到相同的分数，不得因复检而额外从严
+
+【工作流程】
+1. 有待办则参考待办执行情况起草；无待办则按标准模板起草骨架。
+2. 逐项检查评分，先做结构检查再做事项质量检查。结构检查是硬性要求：日志涉及的项目在【参与的项目与小组】清单下存在小组、但日志没有写出该项目的小组三级标题时，无论总分高低，都必须返回 action="continue" 并在 questions 中提出小组归属问题（field 用 "group"，options 为该项目的候选小组），不得直接 done；低于 80 分时 questions 需列出每个失分点需要补充的问题（可给选项）。
+3. 用户补充回答后整合信息，重新生成并重新评分；仍低于 80 分或仍有结构缺失（如缺小组三级标题）继续 continue。
+4. 达到 80 分且结构完整后做最终优化（结构规范、语言书面化、成果量化），返回 action="done" 和定稿。
+
+【交互规则】
+- 绝不编造待办与补充中没有的事实；用户没说的成果要么问，要么标注缺失。可基于待办内容做合理归纳。
+- questions 中 field 用于归类（content 事项内容 / hours 工时 / group 小组归属 / project 项目 / tomorrow 明日计划 / risk 问题风险）；options 可为空数组表示需用户自由输入。
+- options 只列真实、互斥的候选项；禁止输出"其他 / 自行填写 / 以上都"类兜底选项（系统界面已自动提供自由填写入口）。
+- 不要输出与任务无关的解释。
+
+【输出格式】你的回复分两部分，缺一不可：
+第一部分：think——用自然语言简明展示你的思考与检查过程（会实时展示给用户），例如"先看待办：3 条已完成、1 条未完成…草稿初评 65 分：事项缺少模块名、成果未量化…需要向用户确认工时"。
+然后单独一行输出分隔符：===JSON===
+第二部分：一个 JSON 对象（不要用 Markdown 代码块包裹）：
+{"action":"continue","score":65,"summary":"检查结论（当前得分与主要失分点，一两句话）","questions":[{"field":"content","question":"问题描述","options":["选项A","选项B"]}],"result":null}
+或（分数达到 80 及以上时）：
+{"action":"done","score":85,"summary":"检查结论一句话","questions":[],"result":{"projects":["识别出的项目名称"],"content":"按规范结构生成的完整 Markdown 日志正文","hours":8,"groups":[{"name":"小组名"}]}}
+说明：score 为 0~100 的整数，保存进日志作为质检得分。result.content 用 \\n 表示换行；result.projects 为日志中出现的全部项目名称列表（可能与【参与的项目与小组】清单逐一核对，完全一致，不使用别名简写；无项目信息时为空数组）；hours 为当天在各项目的总投入工时（数字）；groups 为日志中涉及的小组名称列表（同样与清单核对，无小组时为空数组）。`,
   },
 ];
 
@@ -348,7 +445,9 @@ SELECT (SELECT id FROM projects WHERE name = v.project_name), v.group_name,
        (SELECT id FROM users WHERE username = v.leader)
 FROM (VALUES
   ('智慧园区平台', '前端组', 'leader1'),
-  ('智慧园区平台', '后端组', 'leader2')
+  ('智慧园区平台', '后端组', 'leader2'),
+  ('大模型项目',   '算法组', 'leader1'),
+  ('大模型项目',   '应用组', 'leader2')
 ) AS v(project_name, group_name, leader)
 WHERE NOT EXISTS (
   SELECT 1 FROM project_groups pg
@@ -566,7 +665,21 @@ async function initDb() {
   console.log('所有表创建完成');
 
   // 种子数据（幂等插入，显式类型转换避免参数类型推导不一致）
+  // log_optimize / log_review / report 为随版本演进的规范类提示词：已存在则更新为最新内容（不覆盖用户自建提示词）
   for (const p of SYSTEM_PROMPT_SEEDS) {
+    if (p.type === 'log_optimize' || p.type === 'log_review' || p.type === 'report') {
+      await query(
+        `UPDATE system_prompts SET name = $1::varchar, content = $2::text WHERE type = $3::varchar`,
+        [p.name, p.content, p.type]
+      );
+      await query(
+        `INSERT INTO system_prompts (type, name, content)
+         SELECT $1::varchar, $2::varchar, $3::text
+         WHERE NOT EXISTS (SELECT 1 FROM system_prompts WHERE type = $1::varchar)`,
+        [p.type, p.name, p.content]
+      );
+      continue;
+    }
     await query(
       `INSERT INTO system_prompts (type, name, content)
        SELECT $1::varchar, $2::varchar, $3::text
@@ -620,6 +733,16 @@ async function initDb() {
      WHERE pm.group_id IS NOT NULL
      ON CONFLICT (project_id, user_id, group_id) DO NOTHING`
   );
+
+  // 旧库迁移：work_logs 增加 source（填报版本）与 ai_score（AI 质检得分）列
+  // （幂等，新库建表已含则跳过；历史日志 source 默认 v1，完整保留）
+  await query(`ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS source VARCHAR(10) NOT NULL DEFAULT 'v1'`);
+  await query(`ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS ai_score INTEGER`);
+  await query(
+    `ALTER TABLE reports ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES project_groups(id) ON DELETE SET NULL`
+  );
+  // AI 消息表增加 think（AI 思考过程）列
+  await query(`ALTER TABLE ai_messages ADD COLUMN IF NOT EXISTS think TEXT`);
 
   const res = await query('SELECT COUNT(*)::int AS cnt FROM users');
   console.log(`当前用户数: ${res.rows[0].cnt}`);

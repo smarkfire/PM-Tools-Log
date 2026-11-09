@@ -80,6 +80,10 @@ export interface WorkLog {
   optimized_content: string | null;
   ai_provider: string | null;
   hours: number | null;
+  /** 日志来源：v1 旧版填报 / v2 新版对话式 */
+  source: string;
+  /** AI 质检得分（0~100，v2 日志保存时记录） */
+  ai_score: number | null;
   created_at: string;
   updated_at: string;
   user_name?: string;
@@ -89,12 +93,20 @@ export interface WorkLog {
   group_marks?: LogGroupMark[];
   /** 跨周修改申请状态：none=未申请 pending=待审批 approved=已通过（可编辑一次） */
   edit_approval_status?: 'none' | 'pending' | 'approved';
+  /** 最近更新时间（编辑保存后刷新） */
+  updated_at?: string;
 }
 
 export interface LogStats {
+  scopeType: 'self' | 'team';
   total: number;
   today: number;
   activeUsers: number;
+  avgScore: number | null;
+  todayScore: number | null;
+  todayUsers: number;
+  weekProgress: { filled: number; total: number };
+  trend7d: { date: string; cnt: number }[];
   byProject: { id: number; name: string; cnt: number }[];
 }
 
@@ -131,6 +143,8 @@ export interface ChatMessage {
   conversation_id: number;
   role: 'user' | 'assistant';
   content: string;
+  /** AI 思考过程（仅 assistant 消息，可能为空） */
+  think?: string | null;
   created_at: string;
 }
 
@@ -141,6 +155,7 @@ export interface Report {
   user_id: number;
   target_user_id: number | null;
   project_id: number | null;
+  /** 项目报告指定的小组（按小组生成时非空） */
   group_id?: number | null;
   period_start: string;
   period_end: string;
