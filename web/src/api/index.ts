@@ -16,6 +16,9 @@ import type {
   ProjectMember,
 } from '../types';
 
+// 与 request.ts 一致：子路径部署时 API 必须带 vite base 前缀（如 /coalchemllm/log/）
+const BASE = import.meta.env.BASE_URL;
+
 // ==================== 认证 ====================
 export const authApi = {
   register: (data: { username: string; email: string; password: string; displayName?: string }) =>
@@ -139,7 +142,7 @@ export const logApi = {
     }
   ) => {
     const token = localStorage.getItem('token');
-    const res = await fetch('/api/logs/assist', {
+    const res = await fetch(`${BASE}api/logs/assist`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -369,7 +372,7 @@ export const chatApi = {
     }
   ) => {
     const token = localStorage.getItem('token');
-    const res = await fetch(`/api/chat/conversations/${id}/messages/stream`, {
+    const res = await fetch(`${BASE}api/chat/conversations/${id}/messages/stream`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
