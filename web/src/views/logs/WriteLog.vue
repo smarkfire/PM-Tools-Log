@@ -278,14 +278,41 @@
 
     <!-- 保存前质量检查结果 -->
     <el-dialog v-model="reviewVisible" title="保存前质量检查" width="min(92vw, 520px)" top="8vh" :close-on-click-modal="false">
-      <div v-if="!reviewResult" class="review-loading">
+      <!-- 失败：内嵌错误态，给出中文原因与后续操作 -->
+      <div v-if="reviewError" class="review-error">
+        <el-alert type="error" :closable="false" show-icon title="质量检查未能完成" />
+        <div class="review-error-reason">失败原因：{{ reviewError }}</div>
+        <div class="review-error-hint">
+          可以点击“重试检查”重新质检，或跳过质检直接保存（保存后无质量得分）。
+        </div>
+      </div>
+      <div v-else-if="!reviewResult" class="review-loading">
         <el-icon class="review-spin"><Loading /></el-icon>
         <div class="review-loading-text">
-          <div class="review-loading-title">AI 正在质检日志…</div>
+          <div class="review-loading-title">正在检查日志质量…</div>
           <div class="review-loading-step">{{ reviewStep }}</div>
+          <div class="review-loading-elapsed">
+            已用时 {{ reviewElapsed }} 秒，通常需要 10–30 秒，请勿关闭页面
+          </div>
         </div>
       </div>
       <template v-else>
+        <el-alert
+          v-if="reviewResult.score != null && reviewResult.score >= 80"
+          type="success"
+          :closable="false"
+          show-icon
+          title="质量检查通过，可以保存"
+          style="margin-bottom: 12px"
+        />
+        <el-alert
+          v-else
+          type="warning"
+          :closable="false"
+          show-icon
+          title="质量检查发现问题，建议按下方建议修改后再保存"
+          style="margin-bottom: 12px"
+        />
         <div class="review-score-row">
           <span class="review-score" :class="scoreClass(reviewResult.score)">
             {{ reviewResult.score != null ? reviewResult.score + ' 分' : '未评分' }}
@@ -301,12 +328,20 @@
             <li v-for="(s, i) in reviewResult.suggestions" :key="i">{{ s }}</li>
           </ol>
         </template>
+        <div class="review-meta">本次检查用时 {{ reviewDuration }} 秒</div>
       </template>
       <template #footer>
-        <el-button @click="cancelReview">返回修改</el-button>
-        <el-button type="success" :loading="saving" :disabled="!reviewResult" @click="doSave">
-          确认保存
-        </el-button>
+        <template v-if="reviewError">
+          <el-button :disabled="reviewing" @click="reviewVisible = false">返回修改</el-button>
+          <el-button :loading="reviewing" @click="startReview">重试检查</el-button>
+          <el-button type="warning" :loading="saving" @click="doSave">跳过质检直接保存</el-button>
+        </template>
+        <template v-else>
+          <el-button @click="cancelReview">返回修改</el-button>
+          <el-button type="success" :loading="saving" :disabled="!reviewResult" @click="doSave">
+            确认保存
+          </el-button>
+        </template>
       </template>
     </el-dialog>
   </div>
@@ -319,6 +354,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { logApi, projectApi, promptApi, chatApi } from '../../api';
 import { useUserStore } from '../../stores/user';
 import { currentWeekMonday, formatDate } from '../../utils/date';
+import { describeAiError } from '../../utils/aiError';
 import MdPreview from '../../components/MdPreview.vue';
 import type { Project, UserPrompt } from '../../types';
 
@@ -366,6 +402,7 @@ const reviewVisible = ref(false);
 const reviewResult = ref<{ score: number | null; summary: string; suggestions: string[] } | null>(
   null
 );
+const reviewError = ref('');
 
 // 质检动作提示：轮换展示当前正在做的步骤
 const REVIEW_STEPS = [
@@ -375,22 +412,33 @@ const REVIEW_STEPS = [
   '正在计算质量得分…',
 ];
 const reviewStep = ref(REVIEW_STEPS[0]);
+const reviewElapsed = ref(0);
+const reviewDuration = ref(0);
 let reviewStepTimer: number | undefined;
+let reviewElapsedTimer: number | undefined;
 
 function startReviewSteps() {
   stopReviewSteps();
   let i = 0;
   reviewStep.value = REVIEW_STEPS[0];
+  reviewElapsed.value = 0;
   reviewStepTimer = window.setInterval(() => {
     i = Math.min(i + 1, REVIEW_STEPS.length - 1);
     reviewStep.value = REVIEW_STEPS[i];
   }, 2600);
+  reviewElapsedTimer = window.setInterval(() => {
+    reviewElapsed.value += 1;
+  }, 1000);
 }
 
 function stopReviewSteps() {
   if (reviewStepTimer) {
     clearInterval(reviewStepTimer);
     reviewStepTimer = undefined;
+  }
+  if (reviewElapsedTimer) {
+    clearInterval(reviewElapsedTimer);
+    reviewElapsedTimer = undefined;
   }
 }
 
@@ -660,8 +708,16 @@ async function handleSave() {
     }
   }
   // 开始质检：弹窗内展示进度，完成后由用户确认保存或返回修改
-  reviewing.value = true;
+  await startReview();
+}
+
+/** 执行（或重试）质检：加载中展示进度与耗时，失败时在弹窗内给出中文原因 */
+async function startReview() {
+  if (reviewing.value) return;
+  reviewError.value = '';
   reviewResult.value = null;
+  reviewDuration.value = 0;
+  reviewing.value = true;
   reviewVisible.value = true;
   startReviewSteps();
   try {
@@ -670,23 +726,13 @@ async function handleSave() {
       content: optimizedContent.value?.trim() || form.content,
       provider: aiProvider.value,
     });
+    reviewDuration.value = Math.max(1, reviewElapsed.value);
     reviewResult.value = res.data;
+  } catch (e) {
+    reviewError.value = describeAiError(e);
+  } finally {
     stopReviewSteps();
-  } catch {
-    stopReviewSteps();
-    // 质检失败：关闭弹窗，由用户选择是否跳过直接保存
-    reviewVisible.value = false;
     reviewing.value = false;
-    try {
-      await ElMessageBox.confirm('AI 质检服务暂时不可用，是否跳过质检直接保存？', '质检失败', {
-        type: 'warning',
-        confirmButtonText: '直接保存',
-        cancelButtonText: '取消',
-      });
-    } catch {
-      return;
-    }
-    await doSave(); // 跳过质检，无分数直接保存
   }
 }
 
@@ -892,6 +938,37 @@ async function doSave() {
   font-size: 13px;
   color: var(--text-secondary);
   animation: step-fade 0.5s ease;
+}
+
+.review-loading-elapsed {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-placeholder);
+}
+
+.review-error {
+  min-height: 110px;
+  padding: 4px 0 0;
+}
+
+.review-error-reason {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+
+.review-error-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.review-meta {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-placeholder);
 }
 
 @keyframes step-fade {

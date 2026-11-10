@@ -30,7 +30,8 @@ request.interceptors.response.use(
     }
     const res = response.data;
     if (res && res.code !== 0) {
-      ElMessage.error(res.message || '请求失败');
+      // silent：由调用方（如质检弹窗）自行展示友好错误，避免重复或英文提示
+      if (!(response.config as any).silent) ElMessage.error(res.message || '请求失败');
       return Promise.reject(new Error(res.message));
     }
     return res;
@@ -44,7 +45,7 @@ request.interceptors.response.use(
         window.location.href = loginPath;
       }
       ElMessage.error('登录已过期，请重新登录');
-    } else {
+    } else if (!(error.config as any)?.silent) {
       const msg = error.response?.data?.message || error.message || '网络错误';
       ElMessage.error(msg);
     }

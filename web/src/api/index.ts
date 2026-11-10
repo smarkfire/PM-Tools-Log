@@ -118,7 +118,8 @@ export const logApi = {
   review: (data: { date: string; content: string; provider?: string }) =>
     request.post<{ score: number | null; summary: string; suggestions: string[] }>(
       '/logs/assist/review',
-      data
+      data,
+      { silent: true } as any // 错误由质检弹窗统一展示友好中文提示
     ),
   /**
    * 新版填报：流式 AI 生成（SSE）

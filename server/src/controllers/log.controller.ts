@@ -735,7 +735,18 @@ export async function reviewLog(req: Request, res: Response) {
     }
     res.json(success({ score, summary, suggestions }));
   } catch (e: any) {
-    res.status(500).json(fail(e?.message || 'AI 调用失败'));
+    // 对前端只返回中文原因，避免把英文异常与裸错误码直接暴露到界面
+    if (e?.name === 'AbortError') {
+      res.status(504).json(fail('AI 质检服务响应超时，请稍后重试', 504));
+      return;
+    }
+    const raw = String(e?.message || '');
+    const message = raw.includes('未配置 API Key')
+      ? raw
+      : /AI 接口调用失败/.test(raw)
+        ? 'AI 质检服务返回异常（模型接口错误），请稍后重试'
+        : 'AI 质检服务暂时不可用，请稍后重试';
+    res.status(500).json(fail(message));
   }
 }
 

@@ -320,8 +320,8 @@ export async function generateReport(req: Request, res: Response) {
     );
     // v1 日志按 project_id 归属；v2 日志按"成员 + 内容含『## 项目名称：xxx』标题"归属（兼容旧格式）
     logRows = await queryMany(
-      `SELECT wl.id, wl.user_id, wl.source, wl.log_date, wl.content, wl.optimized_content, wl.hours,
-              p.name AS project_name, u.display_name
+      `SELECT wl.id, wl.user_id, wl.project_id, wl.source, wl.log_date, wl.content, wl.optimized_content,
+              wl.hours, p.name AS project_name, u.display_name
        FROM work_logs wl
        JOIN users u ON u.id = wl.user_id
        LEFT JOIN projects p ON p.id = wl.project_id
