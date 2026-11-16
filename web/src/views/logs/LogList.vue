@@ -94,6 +94,13 @@
         <el-table-column prop="log_date" label="日志日期" width="110">
           <template #default="{ row }">{{ formatDateOnly(row.log_date) }}</template>
         </el-table-column>
+        <el-table-column label="版本" width="86">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.source === 'v2' ? 'success' : 'info'" effect="plain">
+              {{ row.source === 'v2' ? '新版' : '旧版' }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="得分" width="90">
           <template #default="{ row }">
             <el-tag
@@ -196,6 +203,13 @@
           <div v-if="log.project_name || isTeam" class="card-projects">
             <el-tag v-if="log.project_name" size="small" effect="light">{{ log.project_name }}</el-tag>
             <el-tag v-if="isTeam" size="small" type="info" effect="plain">{{ log.user_name }}</el-tag>
+            <el-tag
+              size="small"
+              :type="log.source === 'v2' ? 'success' : 'info'"
+              effect="plain"
+            >
+              {{ log.source === 'v2' ? '新版填报' : '旧版填报' }}
+            </el-tag>
           </div>
           <div class="card-preview">{{ previewText(log) }}</div>
           <div class="card-foot">
@@ -251,6 +265,11 @@
           <el-descriptions-item label="日志日期">{{ formatDateOnly(currentLog.log_date) }}</el-descriptions-item>
           <el-descriptions-item label="成员">{{ currentLog.user_name }}</el-descriptions-item>
           <el-descriptions-item label="项目">{{ currentLog.project_name || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="填报版本">
+            <el-tag size="small" :type="currentLog.source === 'v2' ? 'success' : 'info'" effect="plain">
+              {{ currentLog.source === 'v2' ? '新版填报（对话式）' : '旧版填报' }}
+            </el-tag>
+          </el-descriptions-item>
           <el-descriptions-item label="工时">
             {{ currentLog.hours ? currentLog.hours + ' 小时' : '-' }}
           </el-descriptions-item>
