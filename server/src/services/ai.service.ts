@@ -52,6 +52,7 @@ async function chatRequest(
   options?: {
     temperature?: number;
     maxTokens?: number;
+    reasoningEffort?: 'none';
     override?: ProviderOverride;
     /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
     meta?: { userId?: number; feature: AiFeature };
@@ -71,6 +72,9 @@ async function chatRequest(
   };
   if (options?.maxTokens) {
     body.max_tokens = options.maxTokens;
+  }
+  if (options?.reasoningEffort) {
+    body.chat_template_kwargs = { reasoning_effort: options.reasoningEffort };
   }
 
   const controller = new AbortController();
