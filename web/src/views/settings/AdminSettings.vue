@@ -338,6 +338,7 @@ const ROLE_MENU_ITEMS = [
   { key: 'todoHistory', label: '历史待办' },
   { key: 'logsAll', label: '团队日志' },
   { key: 'projects', label: '项目管理' },
+  { key: 'plans', label: '项目计划' },
   { key: 'reports', label: '报告中心' },
   { key: 'chat', label: 'AI 助手' },
   { key: 'inbox', label: '收件箱' },

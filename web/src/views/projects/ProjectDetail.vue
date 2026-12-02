@@ -5,6 +5,9 @@
         <el-button link class="hero-back" @click="$router.back()">
           <el-icon><ArrowLeft /></el-icon>返回
         </el-button>
+        <el-button class="hero-plan-btn" round @click="$router.push(`/plans/${projectId}`)">
+          <el-icon><Calendar /></el-icon>项目计划
+        </el-button>
       </div>
       <div class="hero-bottom">
         <div class="hero-main">
@@ -594,6 +597,23 @@ onMounted(loadProject);
 
 .hero-top {
   margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hero-plan-btn {
+  color: #2b7de9;
+  background: rgba(255, 255, 255, 0.95);
+  border-color: transparent;
+  font-size: 13px;
+}
+
+.hero-plan-btn:hover {
+  color: #1f6fd9;
+  background: #fff;
+  border-color: transparent;
 }
 
 .hero-back {

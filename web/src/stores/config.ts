@@ -17,6 +17,7 @@ const DEFAULT_MENUS: MenuVisibility = {
   logsMyV2: true,
   todoHistory: true,
   projects: true,
+  plans: true,
   reports: true,
   chat: true,
   prompts: true,
