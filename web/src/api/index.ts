@@ -794,7 +794,7 @@ export const reportApi = {
     promptId?: number;
     /** 项目报告呈现方式：group=按小组分组（默认），flat=汇总平铺 */
     groupBy?: 'group' | 'flat';
-  }) => request.post<Report>('/reports/generate', data),
+  }) => request.post<Report>('/reports/generate', data, { timeout: 300000 }),
   list: (params: { type?: string; scope?: string; projectId?: number; page?: number; pageSize?: number }) =>
     request.get<{ list: Report[]; total: number }>('/reports', { params }),
   detail: (id: number) => request.get<Report>(`/reports/${id}`),
