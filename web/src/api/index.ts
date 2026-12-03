@@ -150,6 +150,11 @@ export interface PlanTaskMutationData {
   task: PlanTask | null;
   affectedTasks: PlanTask[];
   deletedTaskIds?: number[];
+  /** 日期/工期变更后的排期告警（手动任务依赖冲突等） */
+  warnings?: PlanScheduleWarning[];
+  /** 排期后计划的起止日期（仅日期/工期相关变更返回） */
+  projectStartDate?: string | null;
+  projectEndDate?: string | null;
 }
 
 /** 调整层级/顺序入参（parentId 必传，根级为 null） */

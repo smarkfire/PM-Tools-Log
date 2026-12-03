@@ -32,6 +32,15 @@ export interface PlanScheduleWarning {
   dependencyId?: number;
 }
 
+/** 自动排期选项 */
+export interface PlanScheduleOptions {
+  /**
+   * 本次操作直接修改的任务：作为日期锚点，不回写其日期，仅按依赖顺推后序任务。
+   * 用于表格/甘特直接改期：改动本身要保留，后序自动任务按依赖重排。
+   */
+  pinnedTaskIds?: number[];
+}
+
 /** 排期结果 */
 export interface PlanScheduleResult {
   /** 排期后的任务行（未变更字段保持原值） */
@@ -228,6 +237,8 @@ interface ScheduleNode {
   isSummary: boolean;
   isMilestone: boolean;
   manual: boolean;
+  /** 本次操作直接修改的任务，日期保持不变 */
+  pinned: boolean;
 }
 
 /** 获取排期依赖（仅考虑计划内任务） */
@@ -372,6 +383,9 @@ function forwardPass(
       continue;
     }
 
+    // 本次直接改期的任务作为锚点：保留其日期，后序任务按依赖重排
+    if (node.pinned) continue;
+
     const startCandidates: string[] = [];
     const endCandidates: string[] = [];
     let missingCount = 0;
@@ -492,6 +506,7 @@ function buildScheduleNodes(taskRows: PlanTaskRow[]): {
       isSummary: false,
       isMilestone: row.task_type === 'milestone',
       manual: row.schedule_mode === 'manual',
+      pinned: false,
     };
     nodes.set(row.id, node);
     if (parentId !== null) {
@@ -521,10 +536,20 @@ function buildScheduleNodes(taskRows: PlanTaskRow[]): {
 export function schedulePlan(
   taskRows: PlanTaskRow[],
   dependencies: PlanDependencyRow[],
-  calendar?: Record<string, any> | PlanCalendarConfig | null
+  calendar?: Record<string, any> | PlanCalendarConfig | null,
+  options?: PlanScheduleOptions
 ): PlanScheduleResult {
   const cal = prepareCalendar(calendar);
   const { nodes, children } = buildScheduleNodes(taskRows);
+
+  const pinnedIds = new Set<number>(options?.pinnedTaskIds || []);
+  for (const id of pinnedIds) {
+    const node = nodes.get(id);
+    if (node && !node.isSummary && !node.manual) {
+      // 缺少任一端日期时无法作为锚点，仍走正常推算
+      node.pinned = !!(node.start && node.end);
+    }
+  }
 
   const ids = new Set<number>(taskRows.map((row) => row.id));
 

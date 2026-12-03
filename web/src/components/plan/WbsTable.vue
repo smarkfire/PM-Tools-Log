@@ -15,9 +15,12 @@
           </div>
         </div>
 
+        <!-- 虚拟滚动：顶部占位，仅渲染视口内行 -->
+        <div v-if="paddingTop" class="wbs-pad" :style="{ height: `${paddingTop}px` }"></div>
+
         <!-- 数据行 -->
         <div
-          v-for="task in visibleTasks"
+          v-for="task in renderTasks"
           :key="task.id"
           class="wbs-row"
           :class="{
@@ -234,6 +237,8 @@
             </template>
           </div>
         </div>
+
+        <div v-if="paddingBottom" class="wbs-pad" :style="{ height: `${paddingBottom}px` }"></div>
       </div>
     </div>
 
@@ -295,7 +300,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch, type CSSProperties } from 'vue';
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+  type CSSProperties,
+} from 'vue';
 import type { PlanCellStyle, PlanColumn, PlanDependency, PlanTask } from '../../types';
 import {
   DEFAULT_COLUMN_LABELS,
@@ -487,6 +500,38 @@ const visibleTasks = computed<PlanTask[]>(() => {
   }
   return result;
 });
+
+// ==================== 虚拟滚动（仅渲染视口内行） ====================
+const OVERSCAN_ROWS = 8;
+const scrollTop = ref(0);
+const viewportHeight = ref(600);
+let viewportObserver: ResizeObserver | null = null;
+
+/** 依据滚动位置计算渲染区间（行区域从表头下方开始） */
+const virtualRange = computed(() => {
+  const total = visibleTasks.value.length;
+  const height = Math.max(1, props.rowHeight);
+  const top = Math.max(0, scrollTop.value - props.headerHeight);
+  const start = Math.max(0, Math.floor(top / height) - OVERSCAN_ROWS);
+  const end = Math.min(total, Math.ceil((top + viewportHeight.value) / height) + OVERSCAN_ROWS);
+  return { start: Math.min(start, total), end: Math.max(start, end) };
+});
+
+const renderTasks = computed(() =>
+  visibleTasks.value.slice(virtualRange.value.start, virtualRange.value.end)
+);
+const paddingTop = computed(() => virtualRange.value.start * props.rowHeight);
+const paddingBottom = computed(
+  () => Math.max(0, visibleTasks.value.length - virtualRange.value.end) * props.rowHeight
+);
+
+/** 读取滚动容器可视高度与当前位置（首屏、尺寸变化与滚动时刷新） */
+function updateViewport() {
+  const el = scrollEl.value;
+  if (!el) return;
+  viewportHeight.value = el.clientHeight;
+  scrollTop.value = el.scrollTop;
+}
 
 // ==================== 行内编辑 ====================
 const editing = ref<{ taskId: number; columnKey: string } | null>(null);
@@ -880,6 +925,8 @@ function onScroll() {
   if (scrollRaf) return;
   scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0;
+    scrollTop.value = scrollEl.value?.scrollTop ?? 0;
+    viewportHeight.value = scrollEl.value?.clientHeight ?? viewportHeight.value;
     emit('scroll', scrollEl.value?.scrollTop ?? 0);
   });
 }
@@ -893,8 +940,10 @@ function setScrollTop(top: number) {
   if (Math.abs(el.scrollTop - next) < 0.5) return;
   suppressScroll = true;
   el.scrollTop = next;
+  scrollTop.value = el.scrollTop;
   requestAnimationFrame(() => {
     suppressScroll = false;
+    updateViewport();
   });
 }
 
@@ -971,14 +1020,30 @@ function emitStyleAction(action: string) {
   emit('context-action', { action, task, columnKey: columnKey ?? undefined });
 }
 
+/** 行数/行高变化后浏览器会收敛滚动位置，同步一次视口状态避免残留空白区 */
+watch(
+  () => [visibleTasks.value.length, props.rowHeight, props.headerHeight] as const,
+  async () => {
+    await nextTick();
+    updateViewport();
+  }
+);
+
 onMounted(() => {
   document.addEventListener('mousedown', closeContextMenu);
   document.addEventListener('scroll', closeContextMenu, true);
+  updateViewport();
+  if (typeof ResizeObserver !== 'undefined' && scrollEl.value) {
+    viewportObserver = new ResizeObserver(() => updateViewport());
+    viewportObserver.observe(scrollEl.value);
+  }
 });
 
 onUnmounted(() => {
   document.removeEventListener('mousedown', closeContextMenu);
   document.removeEventListener('scroll', closeContextMenu, true);
+  viewportObserver?.disconnect();
+  viewportObserver = null;
   if (scrollRaf) cancelAnimationFrame(scrollRaf);
 });
 </script>
@@ -1007,6 +1072,12 @@ onUnmounted(() => {
 .wbs-row {
   display: grid;
   align-items: stretch;
+}
+
+/* 虚拟滚动占位块：仅用于撑开滚动高度，不参与表格网格 */
+.wbs-pad {
+  width: 100%;
+  pointer-events: none;
 }
 
 .wbs-head {

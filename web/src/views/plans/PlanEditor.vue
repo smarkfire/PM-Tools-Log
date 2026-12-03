@@ -979,7 +979,11 @@ function applyMutation(data: PlanTaskMutationData) {
   const map = new Map(tasks.value.filter((t) => !deleted.has(t.id)).map((t) => [t.id, t]));
   for (const task of data.affectedTasks || []) map.set(task.id, task);
   tasks.value = buildPreorder([...map.values()]);
-  if (plan.value) plan.value.version = data.version;
+  if (plan.value) {
+    plan.value.version = data.version;
+    if (data.projectStartDate !== undefined) plan.value.startDate = data.projectStartDate;
+    if (data.projectEndDate !== undefined) plan.value.endDate = data.projectEndDate;
+  }
   if (selectedTaskId.value !== null && !tasks.value.some((t) => t.id === selectedTaskId.value)) {
     selectedTaskId.value = null;
     selectedCell.value = null;

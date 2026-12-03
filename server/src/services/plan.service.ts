@@ -47,8 +47,11 @@ import {
   CriticalPathResult,
   PlanScheduleWarning,
   computeCriticalPath,
+  countWorkdays,
+  endDateFromStart,
   normalizeCalendar,
   schedulePlan,
+  startDateFromEnd,
 } from './planSchedule.service';
 
 /** DATE 值转 YYYY-MM-DD（pg 默认把 DATE 解析为本地时区的 Date，不能用 toISOString 截断） */
@@ -493,6 +496,11 @@ export type PlanTaskMutationResult =
       task: PlanTaskView | null;
       affectedTasks: PlanTaskView[];
       deletedTaskIds?: number[];
+      /** 日期/工期变更后的排期告警（手动任务依赖冲突等） */
+      warnings?: PlanScheduleWarning[];
+      /** 排期后计划的起止日期（仅日期/工期相关变更返回） */
+      projectStartDate?: string | null;
+      projectEndDate?: string | null;
     }
   | { status: 'conflict'; version: number }
   | { status: 'not_found'; message: string }
@@ -849,8 +857,41 @@ export async function updatePlanTask(
 
     const beforeRows = await loadTaskRows(client, locked.id);
     const before = snapshotTaskStructure(beforeRows);
-    if (!beforeRows.some((row) => row.id === taskId)) {
+    const current = beforeRows.find((row) => row.id === taskId);
+    if (!current) {
       return { status: 'not_found', message: '任务不存在' };
+    }
+
+    const calendar = locked.calendar || {};
+    const currentStart = toDateStr(current.start_date);
+    const currentEnd = toDateStr(current.end_date);
+    const isMilestone = (input.taskType ?? current.task_type) === 'milestone';
+
+    // 日期与工期保持一致：改日期按工作日历（含首尾）重算工期，改工期按开始日期顺推结束日期
+    let nextStart = input.startDate;
+    let nextEnd = input.endDate;
+    let nextDuration = input.durationDays;
+
+    if (isMilestone) {
+      if (input.taskType !== undefined || input.durationDays !== undefined) nextDuration = 0;
+    } else if (input.startDate !== undefined || input.endDate !== undefined) {
+      const effectiveStart = input.startDate !== undefined ? input.startDate : currentStart;
+      const effectiveEnd = input.endDate !== undefined ? input.endDate : currentEnd;
+      if (effectiveStart && effectiveEnd) {
+        if (effectiveEnd < effectiveStart) {
+          return { status: 'invalid', message: '结束日期不能早于开始日期' };
+        }
+        // 显式传工期时以工期为准（甘特拖拽会同时提交起止与工期）
+        if (input.durationDays === undefined) {
+          nextDuration = countWorkdays(effectiveStart, effectiveEnd, calendar);
+        }
+      }
+    } else if (input.durationDays !== undefined) {
+      if (currentStart) {
+        nextEnd = endDateFromStart(currentStart, input.durationDays, calendar);
+      } else if (currentEnd) {
+        nextStart = startDateFromEnd(currentEnd, input.durationDays, calendar);
+      }
     }
 
     const sets: string[] = [];
@@ -862,10 +903,9 @@ export async function updatePlanTask(
 
     if (input.name !== undefined) push('name', input.name);
     if (input.taskType !== undefined) push('task_type', input.taskType);
-    if (input.startDate !== undefined) push('start_date', input.startDate, '::date');
-    if (input.endDate !== undefined) push('end_date', input.endDate, '::date');
-    if (input.taskType === 'milestone') push('duration_days', 0);
-    else if (input.durationDays !== undefined) push('duration_days', input.durationDays);
+    if (nextStart !== undefined) push('start_date', nextStart, '::date');
+    if (nextEnd !== undefined) push('end_date', nextEnd, '::date');
+    if (nextDuration !== undefined) push('duration_days', nextDuration);
     if (input.progress !== undefined) push('progress', input.progress);
     if (input.priority !== undefined) push('priority', input.priority);
     if (input.scheduleMode !== undefined) push('schedule_mode', input.scheduleMode);
@@ -885,10 +925,53 @@ export async function updatePlanTask(
 
     const { rows, wbs } = await recalcAndPersistTree(client, locked.id);
     const affectedIds = collectAffectedIds(before, rows, wbs, [taskId]);
-    const affectedTasks = await loadTaskViews(client, locked.id, rows, affectedIds);
+    let affectedTasks = await loadTaskViews(client, locked.id, rows, affectedIds);
+
+    // 日期/工期/排期模式变化后按依赖重排：本次改期任务作为锚点，后序自动任务顺延
+    const schedulingChanged =
+      input.startDate !== undefined ||
+      input.endDate !== undefined ||
+      input.durationDays !== undefined ||
+      input.taskType !== undefined ||
+      input.scheduleMode !== undefined;
+    let warnings: PlanScheduleWarning[] | undefined;
+    let projectStartDate: string | null | undefined;
+    let projectEndDate: string | null | undefined;
+
+    if (schedulingChanged) {
+      const dependencies = await loadDependencyRows(client, locked.id);
+      const scheduleMode = input.scheduleMode ?? current.schedule_mode;
+      const pinnedTaskIds =
+        input.scheduleMode === undefined && input.taskType === undefined && scheduleMode === 'auto'
+          ? [taskId]
+          : [];
+      const scheduled = await reschedulePlan(
+        client,
+        locked.id,
+        calendar,
+        dependencies,
+        [taskId],
+        pinnedTaskIds
+      );
+      const merged = new Map(affectedTasks.map((item) => [item.id, item]));
+      for (const item of scheduled.affectedTasks) merged.set(item.id, item);
+      affectedTasks = [...merged.values()];
+      warnings = scheduled.warnings;
+      projectStartDate = scheduled.projectStartDate;
+      projectEndDate = scheduled.projectEndDate;
+    }
+
     const task = affectedTasks.find((item) => item.id === taskId) || null;
 
-    return { status: 'ok', version, task, affectedTasks };
+    return {
+      status: 'ok',
+      version,
+      task,
+      affectedTasks,
+      warnings,
+      projectStartDate,
+      projectEndDate,
+    };
   });
 }
 
@@ -1155,16 +1238,18 @@ interface RescheduleOutput {
 /**
  * 事务内执行自动排期并回写变更的日期/工期
  * extraIds 用于保证本次操作直接涉及的任务一定出现在 affectedTasks 中
+ * pinnedTaskIds 为本次直接改期的任务（作为锚点，不参与日期重算，仅顺推后序任务）
  */
 async function reschedulePlan(
   client: PoolClient,
   planId: number,
   calendar: Record<string, any>,
   dependencies: PlanDependencyRow[],
-  extraIds: number[] = []
+  extraIds: number[] = [],
+  pinnedTaskIds: number[] = []
 ): Promise<RescheduleOutput> {
   const taskRows = await loadTaskRows(client, planId);
-  const result = schedulePlan(taskRows, dependencies, calendar);
+  const result = schedulePlan(taskRows, dependencies, calendar, { pinnedTaskIds });
   const changed = new Set(result.changedTaskIds);
 
   // 批量回写日期/工期（排期可能一次影响数千行）

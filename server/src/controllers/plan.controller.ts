@@ -509,6 +509,9 @@ async function sendTaskMutationResult(res: Response, result: PlanTaskMutationRes
           task: result.task,
           affectedTasks: result.affectedTasks,
           deletedTaskIds: result.deletedTaskIds,
+          warnings: result.warnings,
+          projectStartDate: result.projectStartDate,
+          projectEndDate: result.projectEndDate,
         },
         message
       )
