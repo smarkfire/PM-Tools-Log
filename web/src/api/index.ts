@@ -1,6 +1,7 @@
 /**
  * API 接口封装
  */
+import axios from 'axios';
 import request from './request';
 import type {
   AuthUser,
@@ -14,6 +15,39 @@ import type {
   ChatMessage,
   Report,
   ProjectMember,
+  Plan,
+  PlanAggregate,
+  PlanAssignee,
+  PlanCalendar,
+  PlanColumn,
+  PlanDeliverable,
+  PlanDependency,
+  PlanLink,
+  PlanScheduleWarning,
+  PlanTask,
+  PlanGanttSettings,
+  PlanCriticalPath,
+  PlanVersionSummary,
+  PlanVersionListResult,
+  PlanVersionDetail,
+  PlanVersionSaveInput,
+  PlanVersionRestoreResult,
+  PlanImportMode,
+  PlanImportPreview,
+  PlanImportApplyResult,
+  PlanShareSummary,
+  PlanShareCreateInput,
+  PlanShareUpdateInput,
+  PlanSharePublicMeta,
+  PlanShareUnlockResult,
+  PublicPlanData,
+  PlanAiGenerateResult,
+  PlanAiApplyInput,
+  PlanAiApplyResult,
+  PlanAiReviewResult,
+  PlanAiRunDetail,
+  PlanAiRunListResult,
+  PlanAiRunQuery,
 } from '../types';
 
 // ==================== 认证 ====================
@@ -59,6 +93,520 @@ export const projectApi = {
     request.put(`/projects/${projectId}/groups/${groupId}`, data),
   deleteGroup: (projectId: number, groupId: number) =>
     request.delete(`/projects/${projectId}/groups/${groupId}`),
+};
+
+// ==================== 项目计划 ====================
+/** 更新计划入参（name/startDate/endDate 均可选，baseVersion 必填用于乐观锁） */
+export interface UpdatePlanInput {
+  name?: string;
+  startDate?: string;
+  endDate?: string;
+  /** 工作日历（workdays 1~7，1=周一；holidays YYYY-MM-DD） */
+  calendar?: Partial<PlanCalendar>;
+  /** 计划设置（当前仅甘特图配置，服务端按传入字段合并） */
+  settings?: { gantt?: Partial<PlanGanttSettings> };
+  baseVersion: number;
+}
+
+/** 新增任务/子任务/插入任务入参 */
+export interface PlanTaskCreateInput {
+  name: string;
+  parentId?: number | null;
+  beforeTaskId?: number;
+  afterTaskId?: number;
+  taskType?: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  durationDays?: number;
+  progress?: number;
+  priority?: string;
+  scheduleMode?: string;
+  notes?: string | null;
+  cellStyles?: Record<string, unknown>;
+  customFields?: Record<string, unknown>;
+  baseVersion: number;
+}
+
+/** 更新任务字段入参（只提交需要修改的字段） */
+export interface PlanTaskUpdateInput {
+  name?: string;
+  taskType?: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  durationDays?: number;
+  progress?: number;
+  priority?: string;
+  scheduleMode?: string;
+  isCollapsed?: boolean;
+  notes?: string | null;
+  cellStyles?: Record<string, unknown>;
+  customFields?: Record<string, unknown>;
+  baseVersion: number;
+}
+
+/** 任务写操作统一返回（version + 受影响任务） */
+export interface PlanTaskMutationData {
+  version: number;
+  task: PlanTask | null;
+  affectedTasks: PlanTask[];
+  deletedTaskIds?: number[];
+  /** 日期/工期变更后的排期告警（手动任务依赖冲突等） */
+  warnings?: PlanScheduleWarning[];
+  /** 排期后计划的起止日期（仅日期/工期相关变更返回） */
+  projectStartDate?: string | null;
+  projectEndDate?: string | null;
+}
+
+/** 调整层级/顺序入参（parentId 必传，根级为 null） */
+export interface PlanTaskMoveInput {
+  parentId: number | null;
+  beforeTaskId?: number;
+  afterTaskId?: number;
+  baseVersion: number;
+}
+
+/** 列配置保存入参 */
+export interface PlanColumnsSaveInput {
+  scope: 'plan' | 'user';
+  columns: PlanColumn[];
+  baseVersion: number;
+}
+
+/** 列配置保存返回 */
+export interface PlanColumnsMutationData {
+  version: number;
+  columns: PlanColumn[];
+}
+
+/** 依赖新增入参 */
+export interface PlanDependencyCreateInput {
+  predecessorId: number;
+  successorId: number;
+  depType?: string;
+  lagDays?: number;
+  baseVersion: number;
+}
+
+/** 依赖修改入参（类型/延隔至少一项） */
+export interface PlanDependencyUpdateInput {
+  depType?: string;
+  lagDays?: number;
+  baseVersion: number;
+}
+
+/** 依赖写操作返回（version + 依赖 + 受影响任务 + 排期告警） */
+export interface PlanDependencyMutationData {
+  version: number;
+  dependency: PlanDependency | null;
+  affectedTasks: PlanTask[];
+  warnings: PlanScheduleWarning[];
+  projectStartDate: string | null;
+  projectEndDate: string | null;
+  deletedDependencyId?: number;
+}
+
+/** 任务子资源（分配/交付物/链接）写操作统一返回 */
+export interface PlanAssigneeMutationData {
+  version: number;
+  assignee: PlanAssignee;
+  affectedTasks: PlanTask[];
+}
+
+export interface PlanDeliverableMutationData {
+  version: number;
+  deliverable: PlanDeliverable;
+  affectedTasks: PlanTask[];
+}
+
+export interface PlanLinkMutationData {
+  version: number;
+  link: PlanLink;
+  affectedTasks: PlanTask[];
+}
+
+/** 新增任务资源分配入参 */
+export interface PlanAssigneeCreateInput {
+  userId: number;
+  allocationPct?: number;
+  plannedHours?: number | null;
+  role?: string | null;
+  baseVersion: number;
+}
+
+/** 修改任务资源分配入参 */
+export interface PlanAssigneeUpdateInput {
+  allocationPct?: number;
+  plannedHours?: number | null;
+  role?: string | null;
+  baseVersion: number;
+}
+
+/** 新增交付物入参 */
+export interface PlanDeliverableCreateInput {
+  name: string;
+  description?: string | null;
+  sortOrder?: number;
+  baseVersion: number;
+}
+
+/** 修改交付物入参 */
+export interface PlanDeliverableUpdateInput {
+  name?: string;
+  description?: string | null;
+  sortOrder?: number;
+  baseVersion: number;
+}
+
+/** 新增任务链接入参 */
+export interface PlanLinkCreateInput {
+  title: string;
+  url: string;
+  linkType?: string;
+  sortOrder?: number;
+  baseVersion: number;
+}
+
+/** 修改任务链接入参 */
+export interface PlanLinkUpdateInput {
+  title?: string;
+  url?: string;
+  linkType?: string;
+  sortOrder?: number;
+  baseVersion: number;
+}
+
+/** 确认导入入参 */
+export interface PlanImportApplyInput {
+  /** 重新上传的原始 Excel（优先使用，不依赖预览缓存） */
+  file?: File;
+  /** 预览凭证，仅在无法重新上传文件时作为兜底 */
+  previewToken?: string;
+  mode: PlanImportMode;
+  /** 覆盖导入必须为 true（二次确认） */
+  confirm: boolean;
+  baseVersion: number;
+}
+
+/** 解析 Content-Disposition 中的文件名（优先 RFC 5987 的 filename*） */
+function parseContentDisposition(header?: string): string | null {
+  if (!header) return null;
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8 && utf8[1]) {
+    try {
+      return decodeURIComponent(utf8[1]);
+    } catch {
+      return utf8[1];
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain && plain[1] ? plain[1] : null;
+}
+
+/**
+ * 带鉴权下载二进制文件（导出/模板）
+ * - 使用独立 axios 请求，避免全局响应拦截器把 Blob 当业务 JSON 处理；
+ * - 文件名从 Content-Disposition 解析，失败时回退默认名；
+ * - 后端返回 JSON 错误时提取 message 抛出。
+ */
+async function downloadPlanFile(path: string, fallbackName: string): Promise<string> {
+  const token = localStorage.getItem('token');
+  try {
+    const res = await axios.get(`/api${path}`, {
+      responseType: 'blob',
+      timeout: 120000,
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    const blob = res.data as Blob;
+    if (blob.type && blob.type.includes('json')) {
+      let message = '文件生成失败';
+      try {
+        message = JSON.parse(await blob.text())?.message || message;
+      } catch {
+        // 非标准 JSON 时使用默认提示
+      }
+      throw new Error(message);
+    }
+    const fileName =
+      parseContentDisposition(res.headers['content-disposition'] as string | undefined) ||
+      fallbackName;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return fileName;
+  } catch (error: any) {
+    const data = error?.response?.data;
+    if (data instanceof Blob) {
+      let message = '下载失败，请稍后重试';
+      try {
+        message = JSON.parse(await data.text())?.message || message;
+      } catch {
+        // 忽略非 JSON 错误体
+      }
+      throw new Error(message);
+    }
+    throw error instanceof Error ? error : new Error('下载失败，请稍后重试');
+  }
+}
+
+export const planApi = {
+  /** 计划聚合数据（计划、任务树、依赖、列配置、成员） */
+  getPlan: (projectId: number) => request.get<PlanAggregate>(`/projects/${projectId}/plan`),
+  /** 仅任务树（扁平先序，含 WBS 编号与深度） */
+  getTasks: (projectId: number) =>
+    request.get<PlanTask[]>(`/projects/${projectId}/plan/tasks`),
+  /** 关键路径（CPM：依赖 + 工期 + 工作日历；hasCycle=true 时为空） */
+  getCriticalPath: (projectId: number) =>
+    request.get<PlanCriticalPath>(`/projects/${projectId}/plan/critical-path`),
+  /** 更新计划名称与起止时间（冲突时后端返回 409） */
+  updatePlan: (projectId: number, data: UpdatePlanInput) =>
+    request.put<Plan>(`/projects/${projectId}/plan`, data),
+  /** 新增任务/子任务/插入任务 */
+  createTask: (projectId: number, data: PlanTaskCreateInput) =>
+    request.post<PlanTaskMutationData>(`/projects/${projectId}/plan/tasks`, data),
+  /** 更新任务字段 */
+  updateTask: (projectId: number, taskId: number, data: PlanTaskUpdateInput) =>
+    request.put<PlanTaskMutationData>(`/projects/${projectId}/plan/tasks/${taskId}`, data),
+  /** 删除任务及子树（baseVersion 通过 body 传递） */
+  deleteTask: (projectId: number, taskId: number, baseVersion: number) =>
+    request.delete<PlanTaskMutationData>(`/projects/${projectId}/plan/tasks/${taskId}`, {
+      data: { baseVersion },
+    }),
+  /** 调整任务层级与同级顺序 */
+  moveTask: (projectId: number, taskId: number, data: PlanTaskMoveInput) =>
+    request.patch<PlanTaskMutationData>(`/projects/${projectId}/plan/tasks/${taskId}/move`, data),
+  /** 获取列配置（计划级默认 + 当前用户覆盖） */
+  getColumns: (projectId: number) =>
+    request.get<PlanColumnsMutationData>(`/projects/${projectId}/plan/columns`),
+  /** 批量保存列配置 */
+  saveColumns: (projectId: number, data: PlanColumnsSaveInput) =>
+    request.put<PlanColumnsMutationData>(`/projects/${projectId}/plan/columns`, data),
+  /** 获取计划全部依赖（含版本号） */
+  getDependencies: (projectId: number) =>
+    request.get<{ version: number; dependencies: PlanDependency[] }>(
+      `/projects/${projectId}/plan/dependencies`
+    ),
+  /** 新增依赖（前置/后置任务、类型、延隔） */
+  createDependency: (projectId: number, data: PlanDependencyCreateInput) =>
+    request.post<PlanDependencyMutationData>(`/projects/${projectId}/plan/dependencies`, data),
+  /** 修改依赖类型/延隔 */
+  updateDependency: (projectId: number, dependencyId: number, data: PlanDependencyUpdateInput) =>
+    request.put<PlanDependencyMutationData>(
+      `/projects/${projectId}/plan/dependencies/${dependencyId}`,
+      data
+    ),
+  /** 删除依赖（baseVersion 通过 body 传递） */
+  deleteDependency: (projectId: number, dependencyId: number, baseVersion: number) =>
+    request.delete<PlanDependencyMutationData>(
+      `/projects/${projectId}/plan/dependencies/${dependencyId}`,
+      { data: { baseVersion } }
+    ),
+
+  // ==================== 任务资源分配 ====================
+  getAssignees: (projectId: number, taskId: number) =>
+    request.get<{ version: number; assignees: PlanAssignee[] }>(
+      `/projects/${projectId}/plan/tasks/${taskId}/assignees`
+    ),
+  createAssignee: (projectId: number, taskId: number, data: PlanAssigneeCreateInput) =>
+    request.post<PlanAssigneeMutationData>(
+      `/projects/${projectId}/plan/tasks/${taskId}/assignees`,
+      data
+    ),
+  updateAssignee: (
+    projectId: number,
+    taskId: number,
+    assigneeId: number,
+    data: PlanAssigneeUpdateInput
+  ) =>
+    request.put<PlanAssigneeMutationData>(
+      `/projects/${projectId}/plan/tasks/${taskId}/assignees/${assigneeId}`,
+      data
+    ),
+  deleteAssignee: (projectId: number, taskId: number, assigneeId: number, baseVersion: number) =>
+    request.delete<PlanAssigneeMutationData>(
+      `/projects/${projectId}/plan/tasks/${taskId}/assignees/${assigneeId}`,
+      { data: { baseVersion } }
+    ),
+
+  // ==================== 任务交付物 ====================
+  getDeliverables: (projectId: number, taskId: number) =>
+    request.get<{ version: number; deliverables: PlanDeliverable[] }>(
+      `/projects/${projectId}/plan/tasks/${taskId}/deliverables`
+    ),
+  createDeliverable: (projectId: number, taskId: number, data: PlanDeliverableCreateInput) =>
+    request.post<PlanDeliverableMutationData>(
+      `/projects/${projectId}/plan/tasks/${taskId}/deliverables`,
+      data
+    ),
+  updateDeliverable: (
+    projectId: number,
+    deliverableId: number,
+    data: PlanDeliverableUpdateInput
+  ) =>
+    request.put<PlanDeliverableMutationData>(
+      `/projects/${projectId}/plan/deliverables/${deliverableId}`,
+      data
+    ),
+  deleteDeliverable: (projectId: number, deliverableId: number, baseVersion: number) =>
+    request.delete<PlanDeliverableMutationData>(
+      `/projects/${projectId}/plan/deliverables/${deliverableId}`,
+      { data: { baseVersion } }
+    ),
+
+  // ==================== 任务链接 ====================
+  getLinks: (projectId: number, taskId: number) =>
+    request.get<{ version: number; links: PlanLink[] }>(
+      `/projects/${projectId}/plan/tasks/${taskId}/links`
+    ),
+  createLink: (projectId: number, taskId: number, data: PlanLinkCreateInput) =>
+    request.post<PlanLinkMutationData>(`/projects/${projectId}/plan/tasks/${taskId}/links`, data),
+  updateLink: (projectId: number, linkId: number, data: PlanLinkUpdateInput) =>
+    request.put<PlanLinkMutationData>(`/projects/${projectId}/plan/links/${linkId}`, data),
+  deleteLink: (projectId: number, linkId: number, baseVersion: number) =>
+    request.delete<PlanLinkMutationData>(`/projects/${projectId}/plan/links/${linkId}`, {
+      data: { baseVersion },
+    }),
+
+  // ==================== 版本管理 ====================
+  /** 版本列表（元数据分页，不含快照 JSON） */
+  listVersions: (projectId: number, params: { page?: number; pageSize?: number } = {}) =>
+    request.get<PlanVersionListResult>(`/projects/${projectId}/plan/versions`, { params }),
+  /** 保存当前计划为新版本 */
+  saveVersion: (projectId: number, data: PlanVersionSaveInput) =>
+    request.post<PlanVersionSummary>(`/projects/${projectId}/plan/versions`, data),
+  /** 版本详情（摘要 + 快照统计） */
+  getVersion: (projectId: number, versionId: number) =>
+    request.get<PlanVersionDetail>(`/projects/${projectId}/plan/versions/${versionId}`),
+  /** 恢复到指定版本（恢复前自动保存当前快照） */
+  restoreVersion: (projectId: number, versionId: number, baseVersion: number) =>
+    request.post<PlanVersionRestoreResult>(
+      `/projects/${projectId}/plan/versions/${versionId}/restore`,
+      { baseVersion }
+    ),
+  /** 删除手动版本（自动版本不可删除） */
+  deleteVersion: (projectId: number, versionId: number) =>
+    request.delete<{ id: number }>(`/projects/${projectId}/plan/versions/${versionId}`),
+
+  // ==================== Excel 导入 / 导出 ====================
+  /** 导出项目计划为 Excel（带鉴权下载，返回实际文件名） */
+  exportExcel: (projectId: number) =>
+    downloadPlanFile(`/projects/${projectId}/plan/export.xlsx`, `项目计划_${projectId}.xlsx`),
+  /** 下载导入模板 */
+  downloadImportTemplate: (projectId: number) =>
+    downloadPlanFile(`/projects/${projectId}/plan/import/template.xlsx`, '项目计划导入模板.xlsx'),
+  /** 预览导入（multipart 上传，仅解析校验，不写库） */
+  previewImport: (projectId: number, file: File, mode: PlanImportMode = 'append') => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('mode', mode);
+    return request.post<PlanImportPreview>(
+      `/projects/${projectId}/plan/import/preview`,
+      form
+    );
+  },
+  /** 确认导入（追加 / 覆盖，覆盖需 confirm=true） */
+  applyImport: (projectId: number, data: PlanImportApplyInput) => {
+    const form = new FormData();
+    if (data.file) form.append('file', data.file);
+    if (data.previewToken) form.append('previewToken', data.previewToken);
+    form.append('mode', data.mode);
+    form.append('confirm', data.confirm ? 'true' : 'false');
+    form.append('baseVersion', String(data.baseVersion));
+    return request.post<PlanImportApplyResult>(
+      `/projects/${projectId}/plan/import/apply`,
+      form
+    );
+  },
+};
+
+// ==================== 计划分享（登录后管理） ====================
+export const planShareApi = {
+  /** 分享列表（仅总监/管理员、项目经理可调用） */
+  list: (projectId: number) =>
+    request.get<PlanShareSummary[]>(`/projects/${projectId}/plan/shares`),
+  /** 创建分享（可选密码/有效期/展示范围/最大访问次数） */
+  create: (projectId: number, data: PlanShareCreateInput) =>
+    request.post<PlanShareSummary>(`/projects/${projectId}/plan/shares`, data),
+  /** 修改分享（密码为 null 表示清除） */
+  update: (projectId: number, shareId: number, data: PlanShareUpdateInput) =>
+    request.put<PlanShareSummary>(`/projects/${projectId}/plan/shares/${shareId}`, data),
+  /** 删除分享（软撤销，token 立即失效） */
+  remove: (projectId: number, shareId: number) =>
+    request.delete<null>(`/projects/${projectId}/plan/shares/${shareId}`),
+};
+
+// ==================== 计划 AI 生成 / 质检 ====================
+export const planAiApi = {
+  /** AI 生成计划草稿（只返回草稿，不落库；超时时间放宽到 3 分钟） */
+  generate: (
+    projectId: number,
+    data: {
+      description: string;
+      startDate?: string | null;
+      endDate?: string | null;
+      targetDepth?: number;
+      maxTasks?: number;
+      baseVersion?: number;
+      provider?: 'qwen' | 'deepseek';
+      promptId?: number;
+    }
+  ) =>
+    request.post<PlanAiGenerateResult>(`/projects/${projectId}/plan/ai/generate`, data, {
+      timeout: 180000,
+    }),
+  /** 应用 AI 草稿（追加 / 覆盖，覆盖需 confirm=true） */
+  apply: (projectId: number, data: PlanAiApplyInput) =>
+    request.post<PlanAiApplyResult>(`/projects/${projectId}/plan/ai/apply`, data),
+  /** AI 计划质检（只读；超时时间放宽到 3 分钟） */
+  review: (projectId: number, data?: { provider?: 'qwen' | 'deepseek'; promptId?: number }) =>
+    request.post<PlanAiReviewResult>(`/projects/${projectId}/plan/ai/review`, data || {}, {
+      timeout: 180000,
+    }),
+  /** AI 运行记录列表（分页，可按类型 / 状态筛选） */
+  listRuns: (projectId: number, params: PlanAiRunQuery = {}) =>
+    request.get<PlanAiRunListResult>(`/projects/${projectId}/plan/ai/runs`, { params }),
+  /** AI 运行记录详情（统计与输出摘要） */
+  getRun: (projectId: number, runId: number) =>
+    request.get<PlanAiRunDetail>(`/projects/${projectId}/plan/ai/runs/${runId}`),
+};
+
+/** 统一响应信封（公开分享接口未经过全局拦截器） */interface ApiEnvelope<T> {
+  code: number;
+  message: string;
+  data?: T;
+}
+
+/**
+ * 公开分享接口：独立 Axios 实例。
+ * 不附加登录 token，也不触发全局 401 跳登录，供免登录只读页使用。
+ */
+const publicRequest = axios.create({
+  baseURL: '/api',
+  timeout: 30000,
+});
+
+export const publicPlanShareApi = {
+  /** 公开元信息（项目名、计划名、是否需要密码） */
+  getMeta: (token: string) =>
+    publicRequest.get<ApiEnvelope<PlanSharePublicMeta>>(
+      `/public/plan-shares/${encodeURIComponent(token)}`
+    ),
+  /** 密码解锁，返回短期票据 */
+  unlock: (token: string, password: string) =>
+    publicRequest.post<ApiEnvelope<PlanShareUnlockResult>>(
+      `/public/plan-shares/${encodeURIComponent(token)}/unlock`,
+      { password }
+    ),
+  /** 获取脱敏只读数据（票据放在 X-Share-Ticket 头） */
+  getData: (token: string, ticket: string | null) =>
+    publicRequest.get<ApiEnvelope<PublicPlanData>>(
+      `/public/plan-shares/${encodeURIComponent(token)}/data`,
+      ticket ? { headers: { 'X-Share-Ticket': ticket } } : undefined
+    ),
 };
 
 // ==================== 日志 ====================
@@ -420,7 +968,7 @@ export interface AdminConfig {
   deepseek_model: string;
   // 按角色的菜单可见性（JSON 字符串）
   role_menus?: string;
-  [key: string]: string | boolean;
+  [key: string]: string | boolean | undefined;
 }
 
 export const adminConfigApi = {
@@ -460,6 +1008,8 @@ export interface MenuVisibility {
   /** 历史待办 */
   todoHistory?: boolean;
   projects: boolean;
+  /** 项目计划 */
+  plans?: boolean;
   reports: boolean;
   chat: boolean;
   prompts: boolean;

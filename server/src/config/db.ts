@@ -4,7 +4,7 @@
  * - 云部署（Vercel + Supabase）：DATABASE_URL 连接串，自动启用 SSL
  * - Serverless 环境使用小连接池 + 短空闲超时，并针对冻结后失效连接做一次重试
  */
-import { Pool, QueryResult, QueryResultRow } from 'pg';
+import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 import { env, dbNeedsSSL } from './env';
 
 const useSSL = dbNeedsSSL();
@@ -83,4 +83,27 @@ export async function queryMany<T extends QueryResultRow = QueryResultRow>(
 ): Promise<T[]> {
   const res = await query<T>(sql, params);
   return res.rows;
+}
+
+/**
+ * 在单个连接上执行事务
+ * 回调内使用 client 执行 SQL，抛出异常时自动回滚
+ */
+export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // 回滚失败时保留原始异常
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
 }

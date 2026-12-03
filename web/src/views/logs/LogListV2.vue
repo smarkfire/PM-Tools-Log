@@ -261,16 +261,16 @@
       </template>
       <template #footer>
         <el-button
-          v-if="isMine(currentLog) && canDirectEdit(currentLog)"
+          v-if="currentLog && isMine(currentLog) && canDirectEdit(currentLog)"
           type="primary"
           @click="detailMode = 'edit'"
         >
           编辑此日志
         </el-button>
-        <el-button v-else-if="isMine(currentLog) && currentLog.edit_approval_status === 'pending'" disabled>
+        <el-button v-else-if="currentLog && isMine(currentLog) && currentLog.edit_approval_status === 'pending'" disabled>
           修改申请审批中
         </el-button>
-        <el-button v-else-if="isMine(currentLog)" type="warning" @click="handleApplyEdit(currentLog)">
+        <el-button v-else-if="currentLog && isMine(currentLog)" type="warning" @click="handleApplyEdit(currentLog)">
           申请编辑
         </el-button>
         <el-button @click="detailVisible = false">关闭</el-button>

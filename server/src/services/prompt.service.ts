@@ -7,7 +7,13 @@
  */
 import { queryOne } from '../config/db';
 
-export type PromptType = 'log_optimize' | 'log_review' | 'report' | 'chat';
+export type PromptType =
+  | 'log_optimize'
+  | 'log_review'
+  | 'report'
+  | 'chat'
+  | 'plan_generate'
+  | 'plan_review';
 
 /**
  * 获取生效的提示词
