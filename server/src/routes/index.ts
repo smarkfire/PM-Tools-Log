@@ -92,6 +92,9 @@ router.post('/projects/:projectId/plan/import/apply', authMiddleware, planImport
 router.post('/projects/:projectId/plan/ai/generate', authMiddleware, wrap(planAiController.generatePlanAiDraft));
 router.post('/projects/:projectId/plan/ai/apply', authMiddleware, wrap(planAiController.applyPlanAiDraftController));
 router.post('/projects/:projectId/plan/ai/review', authMiddleware, wrap(planAiController.reviewPlanController));
+// AI 运行记录（只读，项目可见）
+router.get('/projects/:projectId/plan/ai/runs', authMiddleware, wrap(planAiController.listPlanAiRunsController));
+router.get('/projects/:projectId/plan/ai/runs/:runId', authMiddleware, wrap(planAiController.getPlanAiRunDetailController));
 // 分享管理（阶段 8，仅总监/管理员与项目经理）
 router.get('/projects/:projectId/plan/shares', authMiddleware, wrap(planShareController.listShares));
 router.post('/projects/:projectId/plan/shares', authMiddleware, wrap(planShareController.createShare));

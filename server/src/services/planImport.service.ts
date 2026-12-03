@@ -921,7 +921,20 @@ export async function applyPlanImport(
   let mode: PlanImportMode | null = normalizeImportMode(input.mode);
   if (!mode) return { status: 'invalid', message: 'mode 仅支持 append 或 overwrite' };
 
-  if (input.previewToken) {
+  // 优先使用本次重新上传的文件（预览缓存可能因重启/多实例失效），
+  // 仅在未上传文件时回退到 previewToken。
+  if (input.buffer) {
+    const members = await loadPlanImportMembers(projectId);
+    const outcome = await parsePlanImportBuffer(input.buffer, members, plan.calendar || {});
+    if (outcome.errors.length > 0) {
+      return {
+        status: 'invalid',
+        message: '导入数据存在校验错误，已取消写入',
+        errors: outcome.errors,
+      };
+    }
+    tasks = outcome.tasks;
+  } else if (input.previewToken) {
     sweepPreviewCache();
     const entry = previewCache.get(input.previewToken);
     if (!entry) {
@@ -941,17 +954,6 @@ export async function applyPlanImport(
     if (input.mode === undefined || input.mode === null || input.mode === '') {
       mode = entry.mode;
     }
-  } else if (input.buffer) {
-    const members = await loadPlanImportMembers(projectId);
-    const outcome = await parsePlanImportBuffer(input.buffer, members, plan.calendar || {});
-    if (outcome.errors.length > 0) {
-      return {
-        status: 'invalid',
-        message: '导入数据存在校验错误，已取消写入',
-        errors: outcome.errors,
-      };
-    }
-    tasks = outcome.tasks;
   } else {
     return { status: 'invalid', message: '缺少 previewToken 或上传文件' };
   }

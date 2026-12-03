@@ -498,6 +498,7 @@ async function submitImport() {
   applying.value = true;
   try {
     const res = await planApi.applyImport(props.projectId, {
+      file: file.value ?? undefined,
       previewToken: preview.value.previewToken,
       mode: mode.value,
       confirm: mode.value === 'overwrite',

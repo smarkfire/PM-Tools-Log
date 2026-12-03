@@ -142,6 +142,109 @@
             <el-radio-button label="cell">单元格</el-radio-button>
             <el-radio-button label="row">整行</el-radio-button>
           </el-radio-group>
+          <el-select
+            :model-value="currentFontFamily"
+            size="small"
+            class="style-select style-font"
+            placeholder="字体"
+            clearable
+            :disabled="!hasStyleTarget"
+            @change="onFontFamilyChange"
+          >
+            <el-option
+              v-for="item in FONT_FAMILIES"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+          <el-select
+            :model-value="currentFontSize"
+            size="small"
+            class="style-select style-size"
+            placeholder="字号"
+            clearable
+            :disabled="!hasStyleTarget"
+            @change="onFontSizeChange"
+          >
+            <el-option v-for="size in FONT_SIZES" :key="size" :label="`${size}`" :value="size" />
+          </el-select>
+          <el-button-group>
+            <el-button
+              size="small"
+              :type="currentBold ? 'primary' : 'default'"
+              :disabled="!hasStyleTarget"
+              title="加粗"
+              @click="toggleBold"
+            >
+              <b>B</b>
+            </el-button>
+            <el-button
+              size="small"
+              :type="currentItalic ? 'primary' : 'default'"
+              :disabled="!hasStyleTarget"
+              title="斜体"
+              @click="toggleItalic"
+            >
+              <i>I</i>
+            </el-button>
+            <el-button
+              size="small"
+              :type="currentUnderline ? 'primary' : 'default'"
+              :disabled="!hasStyleTarget"
+              title="下划线"
+              @click="toggleUnderline"
+            >
+              <span class="style-u">U</span>
+            </el-button>
+            <el-button
+              size="small"
+              :type="currentStrike ? 'primary' : 'default'"
+              :disabled="!hasStyleTarget"
+              title="删除线"
+              @click="toggleStrike"
+            >
+              <span class="style-s">S</span>
+            </el-button>
+          </el-button-group>
+          <el-button-group>
+            <el-button
+              size="small"
+              :type="currentAlign === 'left' ? 'primary' : 'default'"
+              :disabled="!hasStyleTarget"
+              title="左对齐"
+              @click="setAlign('left')"
+            >
+              左
+            </el-button>
+            <el-button
+              size="small"
+              :type="currentAlign === 'center' ? 'primary' : 'default'"
+              :disabled="!hasStyleTarget"
+              title="居中"
+              @click="setAlign('center')"
+            >
+              中
+            </el-button>
+            <el-button
+              size="small"
+              :type="currentAlign === 'right' ? 'primary' : 'default'"
+              :disabled="!hasStyleTarget"
+              title="右对齐"
+              @click="setAlign('right')"
+            >
+              右
+            </el-button>
+          </el-button-group>
+          <el-button
+            size="small"
+            :type="currentWrap ? 'primary' : 'default'"
+            :disabled="!hasStyleTarget"
+            title="自动换行"
+            @click="toggleWrap"
+          >
+            换行
+          </el-button>
           <el-color-picker
             :model-value="currentTextColor"
             size="small"
@@ -149,15 +252,6 @@
             :disabled="!hasStyleTarget"
             @change="onTextColorChange"
           />
-          <el-button
-            size="small"
-            :type="currentBold ? 'primary' : 'default'"
-            :disabled="!hasStyleTarget"
-            title="加粗"
-            @click="toggleBold"
-          >
-            <b>B</b>
-          </el-button>
           <el-color-picker
             :model-value="currentBackground"
             size="small"
@@ -245,6 +339,9 @@
         <el-button size="small" @click="openAiReview">
           <el-icon><CircleCheck /></el-icon>AI 质检
         </el-button>
+        <el-button size="small" @click="openAiRuns">
+          <el-icon><Document /></el-icon>AI 记录
+        </el-button>
       </div>
       <div class="toolbar-right">
         <span class="task-count">任务 {{ tasks.length }} 项</span>
@@ -284,6 +381,7 @@
             :dependencies="dependencies"
             :selected-id="selectedTaskId"
             :selected-cell="selectedCell"
+            :selected-cells="selectedCells"
             :loading="loading"
             :editable="canEdit"
             :warning-task-ids="warningTaskIds"
@@ -430,6 +528,56 @@
       :plan-name="plan?.name || ''"
       @locate="handleAiLocate"
     />
+
+    <!-- AI 运行记录（只读，项目可见） -->
+    <AiRunsDrawer v-model="aiRunsVisible" :project-id="projectId" />
+
+    <!-- 单元格样式（右键“字体/字号/颜色…”） -->
+    <el-dialog v-model="styleDialogVisible" title="单元格样式" width="400px">
+      <el-form label-width="76px" size="small">
+        <el-form-item label="字体">
+          <el-select v-model="styleDraft.fontFamily" clearable placeholder="默认" style="width: 100%">
+            <el-option
+              v-for="item in FONT_FAMILIES"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="字号">
+          <el-select v-model="styleDraft.fontSize" clearable placeholder="默认" style="width: 100%">
+            <el-option v-for="size in FONT_SIZES" :key="size" :label="`${size}`" :value="size" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="字形">
+          <el-checkbox v-model="styleDraft.bold">加粗</el-checkbox>
+          <el-checkbox v-model="styleDraft.italic">斜体</el-checkbox>
+          <el-checkbox v-model="styleDraft.underline">下划线</el-checkbox>
+          <el-checkbox v-model="styleDraft.strike">删除线</el-checkbox>
+        </el-form-item>
+        <el-form-item label="对齐">
+          <el-radio-group v-model="styleDraft.align">
+            <el-radio-button label="left">左</el-radio-button>
+            <el-radio-button label="center">中</el-radio-button>
+            <el-radio-button label="right">右</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="自动换行">
+          <el-switch v-model="styleDraft.wrap" />
+        </el-form-item>
+        <el-form-item label="文字颜色">
+          <el-color-picker v-model="styleDraft.color" />
+        </el-form-item>
+        <el-form-item label="填充颜色">
+          <el-color-picker v-model="styleDraft.background" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="styleDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="applyStyleDraft">应用</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -444,6 +592,7 @@ import type {
   Plan,
   PlanAiApplyResult,
   PlanCalendar,
+  PlanCellStyle,
   PlanColumn,
   PlanCriticalPath,
   PlanDependency,
@@ -468,10 +617,12 @@ import ShareDialog from '../../components/plan/ShareDialog.vue';
 import ImportWizard from '../../components/plan/ImportWizard.vue';
 import AiPlanDialog from '../../components/plan/AiPlanDialog.vue';
 import AiReviewPanel from '../../components/plan/AiReviewPanel.vue';
+import AiRunsDrawer from '../../components/plan/AiRunsDrawer.vue';
 import {
   computeManualWarnings,
   normalizeCalendar,
 } from '../../utils/planSchedule';
+import { DEFAULT_PLAN_COLUMNS } from '../../utils/planColumns';
 import { normalizeGanttSettings } from '../../utils/planGantt';
 import type { DependencyDirection, DependencyOperation } from '../../utils/planSchedule';
 
@@ -512,11 +663,9 @@ interface LinkSaveEvent {
   linkType: string;
 }
 
-interface CellStyle {
-  color?: string;
-  bold?: boolean;
-  background?: string;
-  [key: string]: unknown;
+interface CellRef {
+  taskId: number;
+  columnKey: string;
 }
 
 const route = useRoute();
@@ -537,7 +686,20 @@ const selectedTaskId = ref<number | null>(null);
 const selectedTask = computed(
   () => tasks.value.find((t) => t.id === selectedTaskId.value) || null
 );
-const selectedCell = ref<{ taskId: number; columnKey: string } | null>(null);
+const selectedCell = ref<CellRef | null>(null);
+/** 多选单元格（Ctrl 追加/取消，Shift 矩形连选） */
+const selectedCells = ref<CellRef[]>([]);
+
+/** 当前可见列顺序（与 WbsTable 渲染一致，用于 Shift 连选范围） */
+const visibleColumns = computed(() =>
+  (columns.value.length ? columns.value : DEFAULT_PLAN_COLUMNS)
+    .filter((col) => col.visible)
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+);
+
+watch(selectedCell, (value) => {
+  if (!value) selectedCells.value = [];
+});
 
 // ==================== 甘特图 / 表格共享视图状态 ====================
 const GANTT_HEADER_HEIGHT = 34;
@@ -696,6 +858,7 @@ const excelExporting = ref(false);
 // AI 生成 / 质检
 const aiPlanVisible = ref(false);
 const aiReviewVisible = ref(false);
+const aiRunsVisible = ref(false);
 
 // 甘特图设置弹窗与 PNG 导出
 const ganttSettingsDialogVisible = ref(false);
@@ -1411,6 +1574,10 @@ function openAiReview() {
   aiReviewVisible.value = true;
 }
 
+function openAiRuns() {
+  aiRunsVisible.value = true;
+}
+
 /** AI 草稿应用成功：整体刷新计划与版本号（关键路径由签名监听自动重算） */
 async function handleAiApplied(_result: PlanAiApplyResult) {
   await loadPlan();
@@ -1592,15 +1759,67 @@ function handleSelect(task: PlanTask) {
   }
 }
 
-function handleCellSelect(payload: { taskId: number; columnKey: string }) {
+function handleCellSelect(payload: {
+  taskId: number;
+  columnKey: string;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+}) {
   selectedTaskId.value = payload.taskId;
-  selectedCell.value = payload;
+  expandAncestors(payload.taskId);
+  const cell: CellRef = { taskId: payload.taskId, columnKey: payload.columnKey };
+
+  // Shift：从主选中单元格到当前单元格的矩形区域
+  if (payload.shiftKey && selectedCell.value) {
+    selectedCells.value = buildCellRange(selectedCell.value, cell);
+    return;
+  }
+  // Ctrl/Cmd：追加或取消单个单元格
+  if (payload.ctrlKey) {
+    const exists = selectedCells.value.some(
+      (item) => item.taskId === cell.taskId && item.columnKey === cell.columnKey
+    );
+    const next = exists
+      ? selectedCells.value.filter(
+          (item) => !(item.taskId === cell.taskId && item.columnKey === cell.columnKey)
+        )
+      : [...selectedCells.value, cell];
+    selectedCells.value = next;
+    selectedCell.value = next[next.length - 1] ?? null;
+    return;
+  }
+
+  selectedCells.value = [cell];
+  selectedCell.value = cell;
+}
+
+/** 计算两个单元格之间的矩形区域（按可见行与可见列） */
+function buildCellRange(anchor: CellRef, target: CellRef): CellRef[] {
+  const columnKeys = visibleColumns.value.map((col) => col.columnKey);
+  const taskIds = visibleTasks.value.map((task) => task.id);
+  const rowStart = taskIds.indexOf(anchor.taskId);
+  const rowEnd = taskIds.indexOf(target.taskId);
+  const colStart = columnKeys.indexOf(anchor.columnKey);
+  const colEnd = columnKeys.indexOf(target.columnKey);
+  if ([rowStart, rowEnd, colStart, colEnd].some((index) => index < 0)) return [target];
+
+  const result: CellRef[] = [];
+  for (let row = Math.min(rowStart, rowEnd); row <= Math.max(rowStart, rowEnd); row++) {
+    for (let col = Math.min(colStart, colEnd); col <= Math.max(colStart, colEnd); col++) {
+      result.push({ taskId: taskIds[row], columnKey: columnKeys[col] });
+    }
+  }
+  return result;
 }
 
 // ==================== 行内字段更新 ====================
-async function updateTask(taskId: number, patch: Record<string, unknown>, message = '已保存') {
-  if (!canEdit.value || !plan.value) return;
-  await runMutation(
+async function updateTask(
+  taskId: number,
+  patch: Record<string, unknown>,
+  message = '已保存'
+): Promise<boolean> {
+  if (!canEdit.value || !plan.value) return false;
+  return runMutation(
     () =>
       planApi.updateTask(projectId.value, taskId, {
         ...patch,
@@ -1615,49 +1834,135 @@ function handleTaskUpdate(payload: TaskPatchEvent) {
 }
 
 // ==================== 单元格/行样式 ====================
+const FONT_FAMILIES = [
+  { label: '微软雅黑', value: 'Microsoft YaHei' },
+  { label: '宋体', value: 'SimSun' },
+  { label: '黑体', value: 'SimHei' },
+  { label: '楷体', value: 'KaiTi' },
+  { label: '仿宋', value: 'FangSong' },
+  { label: 'Arial', value: 'Arial' },
+  { label: 'Calibri', value: 'Calibri' },
+  { label: 'Times New Roman', value: 'Times New Roman' },
+];
+const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 48];
+
+interface StyleDraft {
+  fontFamily?: string;
+  fontSize?: number | null;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  align?: 'left' | 'center' | 'right';
+  wrap?: boolean;
+  color?: string | null;
+  background?: string | null;
+}
+
+const styleDialogVisible = ref(false);
+const styleDraft = ref<StyleDraft>({});
+
+/** 样式主键：单元格模式取主选中列，整行模式固定 __row__ */
 const activeStyleKey = computed(() =>
   styleTarget.value === 'cell' ? selectedCell.value?.columnKey || null : '__row__'
 );
 
-const hasStyleTarget = computed(() => !!selectedTask.value && !!activeStyleKey.value);
+/** 当前样式参照任务（多选时取主选中单元格所在任务） */
+const styleAnchorTask = computed(() => {
+  const cell = selectedCell.value;
+  if (cell) return tasks.value.find((task) => task.id === cell.taskId) || null;
+  return selectedTask.value;
+});
 
-const currentStyle = computed<CellStyle>(() => {
-  if (!hasStyleTarget.value || !selectedTask.value) return {};
-  const map = (selectedTask.value.cellStyles || {}) as Record<string, CellStyle>;
-  return {
-    ...(map.__row__ || {}),
-    ...(activeStyleKey.value ? map[activeStyleKey.value] || {} : {}),
-  };
+const hasStyleTarget = computed(() => {
+  if (styleTarget.value === 'row') {
+    return selectedCells.value.length > 0 || !!selectedTask.value;
+  }
+  return selectedCells.value.length > 0;
+});
+
+const currentStyle = computed<PlanCellStyle>(() => {
+  const task = styleAnchorTask.value;
+  const key = activeStyleKey.value;
+  if (!task || !key) return {};
+  const map = (task.cellStyles || {}) as Record<string, PlanCellStyle>;
+  return { ...(map.__row__ || {}), ...(map[key] || {}) };
 });
 
 const currentTextColor = computed<string | null>(() => currentStyle.value.color || null);
 const currentBackground = computed<string | null>(() => currentStyle.value.background || null);
 const currentBold = computed(() => !!currentStyle.value.bold);
+const currentItalic = computed(() => !!currentStyle.value.italic);
+const currentUnderline = computed(() => !!currentStyle.value.underline);
+const currentStrike = computed(() => !!currentStyle.value.strike);
+const currentFontFamily = computed<string>(() => currentStyle.value.fontFamily || '');
+const currentFontSize = computed<number | null>(() => currentStyle.value.fontSize ?? null);
+const currentAlign = computed(() => currentStyle.value.align || 'left');
+const currentWrap = computed(() => !!currentStyle.value.wrap);
 
-function applyStylePatch(patch: Record<string, unknown>) {
+/** 本次样式操作的目标（单元格多选 / 整行多行） */
+function getStyleTargets(): { taskId: number; key: string }[] {
+  if (styleTarget.value === 'row') {
+    const taskIds = selectedCells.value.length
+      ? [...new Set(selectedCells.value.map((cell) => cell.taskId))]
+      : selectedTask.value
+        ? [selectedTask.value.id]
+        : [];
+    return taskIds.map((taskId) => ({ taskId, key: '__row__' }));
+  }
+  return selectedCells.value.map((cell) => ({
+    taskId: cell.taskId,
+    key: cell.columnKey,
+  }));
+}
+
+/** 按任务批量写入样式（逐任务提交，沿用服务端版本号递增） */
+async function mutateStyles(
+  mutate: (style: Record<string, unknown>) => void,
+  successMessage: string
+): Promise<void> {
   if (!canEdit.value) {
     ElMessage.warning('无权限编辑该项目计划');
     return;
   }
-  const task = selectedTask.value;
-  const key = activeStyleKey.value;
-  if (!task || !key) {
+  const targets = getStyleTargets();
+  if (!targets.length) {
     ElMessage.warning(
-      styleTarget.value === 'cell' ? '请先选择一个单元格，或切换为整行' : '请先选择一个任务行'
+      styleTarget.value === 'cell' ? '请先选择单元格（Ctrl/Shift 可多选）' : '请先选择一个任务行'
     );
     return;
   }
 
-  const map = { ...((task.cellStyles || {}) as Record<string, CellStyle>) };
-  const next: Record<string, unknown> = { ...(map[key] || {}) };
-  for (const [name, value] of Object.entries(patch)) {
-    if (value === null || value === undefined || value === '') delete next[name];
-    else next[name] = value;
+  const byTask = new Map<number, string[]>();
+  for (const target of targets) {
+    const keys = byTask.get(target.taskId);
+    if (keys) keys.push(target.key);
+    else byTask.set(target.taskId, [target.key]);
   }
-  if (Object.keys(next).length) map[key] = next as CellStyle;
-  else delete map[key];
 
-  updateTask(task.id, { cellStyles: map });
+  for (const [taskId, keys] of byTask) {
+    const task = tasks.value.find((item) => item.id === taskId);
+    if (!task) continue;
+    const map = { ...((task.cellStyles || {}) as Record<string, PlanCellStyle>) };
+    for (const key of keys) {
+      const next: Record<string, unknown> = { ...(map[key] || {}) };
+      mutate(next);
+      if (Object.keys(next).length) map[key] = next as PlanCellStyle;
+      else delete map[key];
+    }
+    const ok = await updateTask(taskId, { cellStyles: map }, '');
+    if (!ok) return;
+  }
+  ElMessage.success(successMessage);
+}
+
+function applyStylePatch(patch: Record<string, unknown>) {
+  mutateStyles((style) => {
+    for (const [name, value] of Object.entries(patch)) {
+      if (value === null || value === undefined || value === '') delete style[name];
+      else style[name] = value;
+    }
+  }, '样式已应用');
 }
 
 function onTextColorChange(value: string | null) {
@@ -1668,17 +1973,83 @@ function onBackgroundColorChange(value: string | null) {
   applyStylePatch({ background: value || null });
 }
 
+function onFontFamilyChange(value: string | null | undefined) {
+  applyStylePatch({ fontFamily: value || null });
+}
+
+function onFontSizeChange(value: number | null | undefined) {
+  applyStylePatch({ fontSize: value ?? null });
+}
+
 function toggleBold() {
   applyStylePatch({ bold: !currentBold.value });
 }
 
+function toggleItalic() {
+  applyStylePatch({ italic: !currentItalic.value });
+}
+
+function toggleUnderline() {
+  applyStylePatch({ underline: !currentUnderline.value });
+}
+
+function toggleStrike() {
+  applyStylePatch({ strike: !currentStrike.value });
+}
+
+function toggleWrap() {
+  applyStylePatch({ wrap: !currentWrap.value });
+}
+
+function setAlign(align: 'left' | 'center' | 'right') {
+  applyStylePatch({ align });
+}
+
+/** 打开完整样式面板（右键“字体/字号/颜色…”） */
+function openStyleDialog() {
+  if (!hasStyleTarget.value) {
+    ElMessage.warning(
+      styleTarget.value === 'cell' ? '请先选择单元格（Ctrl/Shift 可多选）' : '请先选择一个任务行'
+    );
+    return;
+  }
+  const style = currentStyle.value;
+  styleDraft.value = {
+    fontFamily: style.fontFamily || '',
+    fontSize: style.fontSize ?? null,
+    bold: !!style.bold,
+    italic: !!style.italic,
+    underline: !!style.underline,
+    strike: !!style.strike,
+    align: style.align || 'left',
+    wrap: !!style.wrap,
+    color: style.color || null,
+    background: style.background || null,
+  };
+  styleDialogVisible.value = true;
+}
+
+function applyStyleDraft() {
+  const draft = styleDraft.value;
+  styleDialogVisible.value = false;
+  applyStylePatch({
+    fontFamily: draft.fontFamily || null,
+    fontSize: draft.fontSize ?? null,
+    bold: draft.bold ? true : null,
+    italic: draft.italic ? true : null,
+    underline: draft.underline ? true : null,
+    strike: draft.strike ? true : null,
+    align: draft.align || null,
+    wrap: draft.wrap ? true : null,
+    color: draft.color || null,
+    background: draft.background || null,
+  });
+}
+
 function clearStyle() {
-  const task = selectedTask.value;
-  const key = activeStyleKey.value;
-  if (!task || !key) return;
-  const map = { ...((task.cellStyles || {}) as Record<string, CellStyle>) };
-  delete map[key];
-  updateTask(task.id, { cellStyles: map }, '已清除格式');
+  mutateStyles((style) => {
+    for (const key of Object.keys(style)) delete style[key];
+  }, '已清除格式');
 }
 
 // ==================== 新增/插入/删除 ====================
@@ -1867,8 +2238,14 @@ function handleMoveTask(payload: MoveEvent) {
   moveTask(payload.taskId, payload.parentId, payload.beforeTaskId, payload.afterTaskId);
 }
 
-function handleContextAction(payload: { action: string; task: PlanTask }) {
+function handleContextAction(payload: { action: string; task: PlanTask; columnKey?: string }) {
   selectedTaskId.value = payload.task.id;
+  // 样式操作沿用当前单元格/多选选择；整行右键时收敛到该行
+  if (payload.action.startsWith('style-')) {
+    if (!payload.columnKey) selectedCell.value = null;
+    handleStyleContextAction(payload.action);
+    return;
+  }
   selectedCell.value = null;
   switch (payload.action) {
     case 'add-task':
@@ -1905,6 +2282,44 @@ function handleContextAction(payload: { action: string; task: PlanTask }) {
     }
     case 'delete':
       deleteTask();
+      break;
+    default:
+      break;
+  }
+}
+
+/** 右键菜单中的样式操作（作用于当前单元格选择 / 整行） */
+function handleStyleContextAction(action: string) {
+  switch (action) {
+    case 'style-bold':
+      toggleBold();
+      break;
+    case 'style-italic':
+      toggleItalic();
+      break;
+    case 'style-underline':
+      toggleUnderline();
+      break;
+    case 'style-strike':
+      toggleStrike();
+      break;
+    case 'style-wrap':
+      toggleWrap();
+      break;
+    case 'style-align-left':
+      setAlign('left');
+      break;
+    case 'style-align-center':
+      setAlign('center');
+      break;
+    case 'style-align-right':
+      setAlign('right');
+      break;
+    case 'style-more':
+      openStyleDialog();
+      break;
+    case 'style-clear':
+      clearStyle();
       break;
     default:
       break;
@@ -2126,6 +2541,22 @@ onUnmounted(() => {
 .toolbar-label {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.style-font {
+  width: 118px;
+}
+
+.style-size {
+  width: 78px;
+}
+
+.style-u {
+  text-decoration: underline;
+}
+
+.style-s {
+  text-decoration: line-through;
 }
 
 .insert-btn {

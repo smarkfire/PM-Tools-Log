@@ -309,6 +309,85 @@ const GANTT_BOOLEAN_FIELDS = [
 ];
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
+/** 单元格样式：字段白名单 / 字号范围 / 单任务体积上限（方案 3.4） */
+const CELL_STYLE_MAX_BYTES = 64 * 1024;
+const CELL_STYLE_FIELDS = new Set([
+  'fontFamily',
+  'fontSize',
+  'bold',
+  'italic',
+  'underline',
+  'strike',
+  'color',
+  'background',
+  'align',
+  'wrap',
+]);
+const CELL_STYLE_BOOLEAN_FIELDS = ['bold', 'italic', 'underline', 'strike', 'wrap'];
+const CELL_STYLE_ALIGNS = ['left', 'center', 'right'];
+const CELL_STYLE_MIN_FONT_SIZE = 8;
+const CELL_STYLE_MAX_FONT_SIZE = 48;
+
+/** cellStyles 校验：键为 columnKey（含 __row__），值仅允许白名单字段 */
+function validateCellStyles(value: unknown): string | null {
+  if (!isPlainObject(value)) return 'cellStyles 必须为对象';
+  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > CELL_STYLE_MAX_BYTES) {
+    return 'cellStyles 超出单任务 64KB 限制';
+  }
+  for (const key of Object.keys(value)) {
+    if (!/^\w{1,64}$/.test(key)) {
+      return `cellStyles 键名非法：${key}（应为列标识，1~64 个字符）`;
+    }
+    const style = value[key];
+    if (!isPlainObject(style)) return `cellStyles.${key} 必须为对象`;
+    for (const [field, fieldValue] of Object.entries(style)) {
+      if (!CELL_STYLE_FIELDS.has(field)) {
+        return `cellStyles.${key}.${field} 不是支持的样式字段`;
+      }
+      const prefix = `cellStyles.${key}.${field}`;
+      if (CELL_STYLE_BOOLEAN_FIELDS.includes(field)) {
+        if (typeof fieldValue !== 'boolean') return `${prefix} 必须为布尔值`;
+        continue;
+      }
+      switch (field) {
+        case 'fontFamily':
+          if (
+            typeof fieldValue !== 'string' ||
+            !fieldValue.trim() ||
+            fieldValue.length > 64
+          ) {
+            return `${prefix} 必须为 1~64 个字符的字符串`;
+          }
+          break;
+        case 'fontSize':
+          if (
+            typeof fieldValue !== 'number' ||
+            !Number.isFinite(fieldValue) ||
+            fieldValue < CELL_STYLE_MIN_FONT_SIZE ||
+            fieldValue > CELL_STYLE_MAX_FONT_SIZE
+          ) {
+            return `${prefix} 必须为 8~48 的数值`;
+          }
+          break;
+        case 'color':
+        case 'background':
+          if (typeof fieldValue !== 'string' || !HEX_COLOR_RE.test(fieldValue)) {
+            return `${prefix} 必须为 #RRGGBB 或 #RGB 颜色值`;
+          }
+          break;
+        case 'align':
+          if (typeof fieldValue !== 'string' || !CELL_STYLE_ALIGNS.includes(fieldValue)) {
+            return `${prefix} 必须为 left/center/right`;
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  return null;
+}
+
 /** 甘特图配置校验（仅校验传入字段，未传字段保持原值） */
 function validateGanttSettings(value: unknown): string | null {
   if (!isPlainObject(value)) return 'settings.gantt 必须为对象';
@@ -404,8 +483,9 @@ function validateTaskFields(body: any, forCreate: boolean): string | null {
   if (body.isCollapsed !== undefined && typeof body.isCollapsed !== 'boolean') {
     return 'isCollapsed 必须为布尔值';
   }
-  if (body.cellStyles !== undefined && !isPlainObject(body.cellStyles)) {
-    return 'cellStyles 必须为对象';
+  if (body.cellStyles !== undefined) {
+    const cellStyleError = validateCellStyles(body.cellStyles);
+    if (cellStyleError) return cellStyleError;
   }
   if (body.customFields !== undefined && !isPlainObject(body.customFields)) {
     return 'customFields 必须为对象';

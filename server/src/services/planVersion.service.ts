@@ -7,8 +7,9 @@
  * - 保存/恢复均在事务内锁定 project_plans 行，版本号计划内递增；
  * - 恢复采用整体替换：删除当前任务/依赖/资源/交付物/链接与计划级列配置后按快照重建，
  *   恢复前自动保存“恢复前自动快照”，恢复后重算 WBS/depth；
- * - 自动快照写操作后触发，同一计划 30 分钟内最多 1 个，自动版本仅保留最近 50 个，
- *   手动版本永久保留（D17 未最终确认时采用的保守策略）。
+ * - 自动快照写操作后触发，同一计划 30 分钟内最多 1 个；
+ * - 保留策略见 PLAN_VERSION_RETENTION：手动版本保留最近 100 个、恢复前自动快照保留最近 20 个、
+ *   自动快照最长 180 天、单计划版本总数上限 200 个，保存/恢复后同步清理。
  */
 import { PoolClient } from 'pg';
 import { queryMany, queryOne, withTransaction } from '../config/db';
@@ -34,10 +35,26 @@ import {
 import { getPlanAggregate } from './plan.service';
 import { CriticalPathResult, computeCriticalPath } from './planSchedule.service';
 
-/** 自动快照最小间隔：同一计划 30 分钟内最多 1 个自动版本 */
-const AUTO_SNAPSHOT_INTERVAL_MS = 30 * 60 * 1000;
-/** 自动版本保留数量（手动版本永久保留） */
-const AUTO_SNAPSHOT_RETAIN = 50;
+/**
+ * 版本保留策略（集中配置，口径见《项目计划管理功能方案》3.13 保留策略）
+ * - 手动版本：保留最近 100 个；
+ * - 恢复前自动快照：保留最近 20 个（仅恢复流程生成）；
+ * - 自动快照：最长保留 180 天，超期清理；
+ * - 单计划版本总数上限：200 个，超出时优先清理最旧的自动快照。
+ * 最近一个版本永不自动删除。
+ */
+export const PLAN_VERSION_RETENTION = {
+  /** 自动快照最小间隔：同一计划 30 分钟内最多 1 个 */
+  autoSnapshotIntervalMs: 30 * 60 * 1000,
+  /** 手动版本保留数量 */
+  manualKeep: 100,
+  /** 恢复前自动快照保留数量 */
+  preRestoreAutoKeep: 20,
+  /** 自动快照最长保留天数 */
+  autoMaxAgeDays: 180,
+  /** 单计划版本总数上限 */
+  maxVersionsPerPlan: 200,
+} as const;
 
 // ==================== 通用工具 ====================
 
@@ -239,19 +256,108 @@ async function insertVersion(
   return rows[0];
 }
 
-/** 清理自动版本：仅保留最近 N 个（手动版本不受影响） */
-async function cleanupAutoVersions(client: PoolClient, planId: number): Promise<void> {
-  await client.query(
-    `DELETE FROM plan_versions
-     WHERE plan_id = $1 AND is_auto = TRUE
-       AND id NOT IN (
-         SELECT id FROM plan_versions
-         WHERE plan_id = $1 AND is_auto = TRUE
-         ORDER BY created_at DESC, id DESC
-         LIMIT $2
-       )`,
-    [planId, AUTO_SNAPSHOT_RETAIN]
+/** 版本清理所需的最小元数据（不加载 snapshot，避免大 JSON 开销） */
+interface VersionRetentionMeta {
+  id: number;
+  version_no: number;
+  is_auto: boolean;
+  restored_from_version_id: number | null;
+  created_at: string | Date;
+}
+
+/**
+ * 按保留策略清理计划版本（需在事务内、已锁定计划行后调用）。
+ *
+ * 规则：
+ * 1. 恢复前自动快照仅保留最近 preRestoreAutoKeep 个。
+ * 2. 自动快照超期：超过 autoMaxAgeDays 的普通自动快照删除；
+ *    恢复前自动快照不参与超期清理，避免误删可回退备份。
+ * 3. 手动版本仅保留最近 manualKeep 个。
+ * 4. 单计划版本总数超过 maxVersionsPerPlan 时，按“最旧普通自动快照 → 最旧手动版本 → 最旧恢复前快照”
+ *    的优先级删除，直到满足上限。
+ * 5. 最近一个版本（version_no/id 最大）始终保留，任何规则都不会删除它。
+ * 6. 被保留下来的恢复前自动快照所指向的版本（restored_from_version_id）一并保护，
+ *    避免外键 ON DELETE SET NULL 抹掉“恢复来源”，使快照退化为普通自动快照后被误删。
+ */
+async function cleanupPlanVersions(client: PoolClient, planId: number): Promise<void> {
+  const { rows } = await client.query<VersionRetentionMeta>(
+    `SELECT id, version_no, is_auto, restored_from_version_id, created_at
+     FROM plan_versions
+     WHERE plan_id = $1
+     ORDER BY version_no DESC, id DESC`,
+    [planId]
   );
+  if (rows.length === 0) return;
+
+  const config = PLAN_VERSION_RETENTION;
+  const deleted = new Set<number>();
+  // rows 已按版本号/ID 倒序，首条即最近版本
+  const protectedId = rows[0].id;
+
+  // 普通自动快照（写操作触发）、恢复前自动快照、手动版本
+  const autoVersions = rows.filter((row) => row.is_auto && row.restored_from_version_id === null);
+  const preRestoreVersions = rows.filter(
+    (row) => row.is_auto && row.restored_from_version_id !== null
+  );
+  const manualVersions = rows.filter((row) => !row.is_auto);
+
+  // 类别内保留最近 N 个（列表均为新→旧）；protectedIds 中的版本不参与删除
+  const trimByKeep = (list: VersionRetentionMeta[], keep: number, protectedIds?: Set<number>) => {
+    let kept = 0;
+    for (const row of list) {
+      if (deleted.has(row.id)) continue;
+      kept += 1;
+      if (row.id === protectedId || protectedIds?.has(row.id)) continue;
+      if (kept > keep) deleted.add(row.id);
+    }
+  };
+
+  // 1. 恢复前自动快照保留最近 N 个
+  trimByKeep(preRestoreVersions, config.preRestoreAutoKeep);
+
+  // 保护仍保留的恢复前快照所指向的版本，避免 ON DELETE SET NULL 丢失恢复来源
+  const protectedTargets = new Set<number>();
+  for (const row of preRestoreVersions) {
+    if (deleted.has(row.id)) continue;
+    if (row.restored_from_version_id !== null) protectedTargets.add(row.restored_from_version_id);
+  }
+
+  // 2. 自动快照超期清理（仅普通自动快照；恢复前快照不参与，避免误删备份）
+  const cutoff = Date.now() - config.autoMaxAgeDays * 24 * 60 * 60 * 1000;
+  for (const row of autoVersions) {
+    if (row.id === protectedId || protectedTargets.has(row.id)) continue;
+    const createdAt = new Date(row.created_at).getTime();
+    if (Number.isFinite(createdAt) && createdAt < cutoff) deleted.add(row.id);
+  }
+
+  // 3. 手动版本保留最近 N 个
+  trimByKeep(manualVersions, config.manualKeep, protectedTargets);
+
+  // 4. 单计划总量上限：优先删除最旧的普通自动快照，其次最旧手动版本，最后最旧恢复前快照
+  let remaining = rows.filter((row) => !deleted.has(row.id)).length;
+  if (remaining > config.maxVersionsPerPlan) {
+    const cleanupOrder = [
+      ...[...autoVersions].reverse(),
+      ...[...manualVersions].reverse(),
+      ...[...preRestoreVersions].reverse(),
+    ];
+    for (const row of cleanupOrder) {
+      if (remaining <= config.maxVersionsPerPlan) break;
+      if (row.id === protectedId || protectedTargets.has(row.id) || deleted.has(row.id)) continue;
+      deleted.add(row.id);
+      remaining -= 1;
+    }
+  }
+
+  if (deleted.size === 0) return;
+  const ids = [...deleted];
+  const CHUNK = 1000;
+  for (let offset = 0; offset < ids.length; offset += CHUNK) {
+    await client.query(
+      'DELETE FROM plan_versions WHERE plan_id = $1 AND id = ANY($2::int[])',
+      [planId, ids.slice(offset, offset + CHUNK)]
+    );
+  }
 }
 
 /** 校验快照结构版本与必备字段，返回错误信息（null 表示兼容） */
@@ -322,6 +428,7 @@ export async function savePlanVersion(
       [userId]
     );
     inserted.created_by_name = user.rows[0]?.display_name ?? null;
+    await cleanupPlanVersions(client, locked.id);
     return { status: 'ok', version: mapVersionSummary(inserted) };
   });
 }
@@ -465,7 +572,7 @@ export async function maybeCreateAutoSnapshot(
       );
       if (last.rows[0]) {
         const elapsed = Date.now() - new Date(last.rows[0].created_at).getTime();
-        if (elapsed >= 0 && elapsed < AUTO_SNAPSHOT_INTERVAL_MS) {
+        if (elapsed >= 0 && elapsed < PLAN_VERSION_RETENTION.autoSnapshotIntervalMs) {
           return { created: false, reason: 'throttled' };
         }
       }
@@ -477,7 +584,7 @@ export async function maybeCreateAutoSnapshot(
         snapshot,
         isAuto: true,
       });
-      await cleanupAutoVersions(client, locked.id);
+      await cleanupPlanVersions(client, locked.id);
       return { created: true, versionId: inserted.id, versionNo: inserted.version_no };
     });
   } catch (err) {
@@ -935,7 +1042,7 @@ export async function restorePlanVersion(
       planSnapshot.calendar ?? {}
     );
 
-    await cleanupAutoVersions(client, locked.id);
+    await cleanupPlanVersions(client, locked.id);
 
     return {
       status: 'ok',

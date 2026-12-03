@@ -1062,7 +1062,9 @@ export async function savePlanColumns(
       );
     }
 
-    const version = await bumpPlanVersion(client, locked.id);
+    // 个人级覆盖不改动计划全局版本，避免影响其他编辑者的乐观锁；
+    // 计划级默认仍按原逻辑推进版本。
+    const version = input.scope === 'user' ? locked.version : await bumpPlanVersion(client, locked.id);
     const { rows } = await client.query<PlanColumnRow>(
       `SELECT * FROM plan_columns
        WHERE plan_id = $1 AND (user_id IS NULL OR user_id = $2)
@@ -1197,6 +1199,20 @@ async function reschedulePlan(
 
   const affectedIds = new Set<number>([...result.changedTaskIds, ...extraIds]);
   const affectedTasks = await loadTaskViews(client, planId, result.tasks, affectedIds);
+
+  // 将重排推导出的计划起止日期写回 project_plans，保证 GET 与页头展示一致；
+  // 只更新这两个字段，计算值为空时保留原值，避免误改手工设置的信息。
+  if (result.projectStartDate || result.projectEndDate) {
+    await client.query(
+      `UPDATE project_plans
+       SET start_date = COALESCE($1::date, start_date),
+           end_date = COALESCE($2::date, end_date),
+           updated_at = NOW()
+       WHERE id = $3`,
+      [result.projectStartDate, result.projectEndDate, planId]
+    );
+  }
+
   return {
     affectedTasks,
     warnings: result.warnings,

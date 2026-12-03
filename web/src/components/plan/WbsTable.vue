@@ -38,22 +38,25 @@
           @dragleave="handleDragLeave(task, $event)"
           @drop="handleDrop(task, $event)"
           @dragend="handleDragEnd"
-          @contextmenu="openContextMenu(task, $event)"
+          @contextmenu="openContextMenu(task, null, $event)"
         >
           <div
             v-for="col in mergedColumns"
             :key="col.columnKey"
             class="wbs-cell"
-            :class="{
-              'is-editable': canEditColumn(col),
-              'is-cell-selected':
-                selectedCell?.taskId === task.id && selectedCell?.columnKey === col.columnKey,
-              'is-editing': isEditing(task.id, col.columnKey),
-            }"
+            :class="[
+              {
+                'is-editable': canEditColumn(col),
+                'is-cell-selected': isCellSelected(task.id, col.columnKey),
+                'is-editing': isEditing(task.id, col.columnKey),
+              },
+              cellClass(task, col.columnKey),
+            ]"
             :style="cellStyle(task, col.columnKey)"
             :title="canEditColumn(col) ? '双击编辑' : undefined"
-            @click.stop="onCellClick(task, col)"
+            @click.stop="onCellClick(task, col, $event)"
             @dblclick.stop="startEdit(task, col)"
+            @contextmenu.stop="openContextMenu(task, col.columnKey, $event)"
           >
             <!-- 任务名称：拖拽手柄 + 缩进 + 折叠图标 + 里程碑 -->
             <template v-if="col.columnKey === 'name'">
@@ -257,6 +260,34 @@
           {{ contextMenu.task?.taskType === 'milestone' ? '取消里程碑' : '设为里程碑' }}
         </div>
         <div class="ctx-divider"></div>
+        <div class="ctx-label">单元格样式</div>
+        <div class="ctx-item" @click="emitStyleAction('style-bold')">
+          加粗<span v-if="ctxStyle.bold" class="ctx-check">✓</span>
+        </div>
+        <div class="ctx-item" @click="emitStyleAction('style-italic')">
+          斜体<span v-if="ctxStyle.italic" class="ctx-check">✓</span>
+        </div>
+        <div class="ctx-item" @click="emitStyleAction('style-underline')">
+          下划线<span v-if="ctxStyle.underline" class="ctx-check">✓</span>
+        </div>
+        <div class="ctx-item" @click="emitStyleAction('style-strike')">
+          删除线<span v-if="ctxStyle.strike" class="ctx-check">✓</span>
+        </div>
+        <div class="ctx-item" @click="emitStyleAction('style-wrap')">
+          自动换行<span v-if="ctxStyle.wrap" class="ctx-check">✓</span>
+        </div>
+        <div class="ctx-item" @click="emitStyleAction('style-align-left')">
+          左对齐<span v-if="ctxStyle.align === 'left'" class="ctx-check">✓</span>
+        </div>
+        <div class="ctx-item" @click="emitStyleAction('style-align-center')">
+          居中<span v-if="ctxStyle.align === 'center'" class="ctx-check">✓</span>
+        </div>
+        <div class="ctx-item" @click="emitStyleAction('style-align-right')">
+          右对齐<span v-if="ctxStyle.align === 'right'" class="ctx-check">✓</span>
+        </div>
+        <div class="ctx-item" @click="emitStyleAction('style-more')">字体/字号/颜色…</div>
+        <div class="ctx-item" @click="emitStyleAction('style-clear')">清除格式</div>
+        <div class="ctx-divider"></div>
         <div class="ctx-item is-danger" @click="emitContextAction('delete')">删除任务</div>
       </div>
     </Teleport>
@@ -265,7 +296,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, type CSSProperties } from 'vue';
-import type { PlanColumn, PlanDependency, PlanTask } from '../../types';
+import type { PlanCellStyle, PlanColumn, PlanDependency, PlanTask } from '../../types';
 import {
   DEFAULT_COLUMN_LABELS,
   DEFAULT_COLUMN_WIDTHS,
@@ -273,16 +304,10 @@ import {
 } from '../../utils/planColumns';
 import { formatLag } from '../../utils/planSchedule';
 
-/** 单元格样式（cellStyles 的值为稀疏对象） */
-interface CellStyle {
-  color?: string;
-  background?: string;
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  strike?: boolean;
-  fontSize?: number;
-  align?: 'left' | 'center' | 'right';
+/** 单元格引用（多选批量设置样式） */
+interface PlanCellRef {
+  taskId: number;
+  columnKey: string;
 }
 
 interface TaskPatchPayload {
@@ -297,9 +322,15 @@ interface MovePayload {
   afterTaskId?: number;
 }
 
+interface CellSelectPayload extends PlanCellRef {
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+}
+
 interface ContextActionPayload {
   action: string;
   task: PlanTask;
+  columnKey?: string;
 }
 
 interface Props {
@@ -307,7 +338,9 @@ interface Props {
   columns?: PlanColumn[];
   dependencies?: PlanDependency[];
   selectedId?: number | null;
-  selectedCell?: { taskId: number; columnKey: string } | null;
+  selectedCell?: PlanCellRef | null;
+  /** 多选单元格（Ctrl/Shift 多选时由父级维护） */
+  selectedCells?: PlanCellRef[];
   loading?: boolean;
   /** 存在依赖冲突的手动任务 ID（黄色高亮） */
   warningTaskIds?: number[];
@@ -328,6 +361,7 @@ const props = withDefaults(defineProps<Props>(), {
   dependencies: () => [],
   selectedId: null,
   selectedCell: null,
+  selectedCells: () => [],
   loading: false,
   warningTaskIds: () => [],
   editable: false,
@@ -339,7 +373,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   (e: 'select', task: PlanTask): void;
-  (e: 'cell-select', payload: { taskId: number; columnKey: string }): void;
+  (e: 'cell-select', payload: CellSelectPayload): void;
   (e: 'update-task', payload: TaskPatchPayload): void;
   (e: 'move-task', payload: MovePayload): void;
   (e: 'context-action', payload: ContextActionPayload): void;
@@ -555,27 +589,46 @@ function commitEdit(task: PlanTask) {
 }
 
 // ==================== 单元格样式 ====================
-function styleMap(task: PlanTask): Record<string, CellStyle> {
-  return (task.cellStyles || {}) as Record<string, CellStyle>;
+/** cellStyles：键为 columnKey，__row__ 为整行样式（稀疏存储，缺失字段按默认渲染） */
+function styleMap(task: PlanTask): Record<string, PlanCellStyle> {
+  return (task.cellStyles || {}) as Record<string, PlanCellStyle>;
 }
 
-function cssFromStyle(style: CellStyle): CSSProperties {
+/** 行级样式为默认值，单元格级样式覆盖行级（浅合并） */
+function mergedCellStyle(task: PlanTask, columnKey: string): PlanCellStyle {
+  const map = styleMap(task);
+  return { ...(map.__row__ || {}), ...(map[columnKey] || {}) };
+}
+
+function cssFromStyle(style: PlanCellStyle): CSSProperties {
   const css: CSSProperties = {};
   if (style.color) css.color = style.color;
   if (style.background) css.backgroundColor = style.background;
   if (style.bold) css.fontWeight = 600;
   if (style.italic) css.fontStyle = 'italic';
+  if (style.fontFamily) css.fontFamily = style.fontFamily;
   if (style.fontSize) css.fontSize = `${style.fontSize}px`;
   if (style.underline && style.strike) css.textDecoration = 'underline line-through';
   else if (style.underline) css.textDecoration = 'underline';
   else if (style.strike) css.textDecoration = 'line-through';
-  if (style.align === 'center') css.justifyContent = 'center';
-  else if (style.align === 'right') css.justifyContent = 'flex-end';
-  else if (style.align === 'left') css.justifyContent = 'flex-start';
+  if (style.align === 'center') {
+    css.justifyContent = 'center';
+    css.textAlign = 'center';
+  } else if (style.align === 'right') {
+    css.justifyContent = 'flex-end';
+    css.textAlign = 'right';
+  } else if (style.align === 'left') {
+    css.justifyContent = 'flex-start';
+    css.textAlign = 'left';
+  }
+  if (style.wrap) {
+    css.whiteSpace = 'normal';
+    css.wordBreak = 'break-word';
+  }
   return css;
 }
 
-/** 行样式：背景作用于整行，文字颜色/加粗等合并到单元格 */
+/** 行样式：背景作用于整行，避免选中/悬浮态被覆盖 */
 function rowStyle(task: PlanTask): CSSProperties {
   const row = styleMap(task).__row__ || {};
   const css: CSSProperties = {};
@@ -587,12 +640,19 @@ function isRowBold(task: PlanTask) {
   return !!styleMap(task).__row__?.bold;
 }
 
+function cellClass(task: PlanTask, columnKey: string) {
+  const style = mergedCellStyle(task, columnKey);
+  return {
+    'is-wrap': !!style.wrap,
+    'is-align-center': style.align === 'center',
+    'is-align-right': style.align === 'right',
+  };
+}
+
 function cellStyle(task: PlanTask, columnKey: string): CSSProperties {
   const map = styleMap(task);
-  const row = map.__row__ || {};
   const cell = map[columnKey] || {};
-  const merged: CellStyle = { ...row, ...cell };
-  const css = cssFromStyle(merged);
+  const css = cssFromStyle(mergedCellStyle(task, columnKey));
   // 行背景已在 rowStyle 应用，避免覆盖选中/悬浮态
   if (!cell.background) delete css.backgroundColor;
   return css;
@@ -695,9 +755,25 @@ function cellText(task: PlanTask, columnKey: string) {
 }
 
 // ==================== 选中 ====================
-function onCellClick(task: PlanTask, col: PlanColumn) {
-  emit('select', task);
-  emit('cell-select', { taskId: task.id, columnKey: col.columnKey });
+/** 已选单元格集合（含父级传入的多选与主选中单元格） */
+const selectedCellKeys = computed(() => {
+  const set = new Set<string>();
+  for (const cell of props.selectedCells) set.add(`${cell.taskId}:${cell.columnKey}`);
+  if (props.selectedCell) set.add(`${props.selectedCell.taskId}:${props.selectedCell.columnKey}`);
+  return set;
+});
+
+function isCellSelected(taskId: number, columnKey: string) {
+  return selectedCellKeys.value.has(`${taskId}:${columnKey}`);
+}
+
+function onCellClick(task: PlanTask, col: PlanColumn, event?: MouseEvent) {
+  emit('cell-select', {
+    taskId: task.id,
+    columnKey: col.columnKey,
+    ctrlKey: event?.ctrlKey || event?.metaKey,
+    shiftKey: event?.shiftKey,
+  });
 }
 
 // ==================== 拖拽调整层级/顺序 ====================
@@ -836,24 +912,44 @@ function scrollToTask(taskId: number) {
 defineExpose({ scrollToTask, setScrollTop });
 
 // ==================== 右键菜单 ====================
-const contextMenu = ref<{ visible: boolean; x: number; y: number; task: PlanTask | null }>({
+const contextMenu = ref<{
+  visible: boolean;
+  x: number;
+  y: number;
+  task: PlanTask | null;
+  columnKey: string | null;
+}>({
   visible: false,
   x: 0,
   y: 0,
   task: null,
+  columnKey: null,
 });
 
-function openContextMenu(task: PlanTask, event: MouseEvent) {
+/** 右键目标单元格当前样式（行级 + 单元格级合并，用于菜单勾选态） */
+const ctxStyle = computed<PlanCellStyle>(() => {
+  const task = contextMenu.value.task;
+  if (!task) return {};
+  const key = contextMenu.value.columnKey;
+  return key ? mergedCellStyle(task, key) : { ...styleMap(task).__row__ };
+});
+
+function openContextMenu(task: PlanTask, columnKey: string | null, event: MouseEvent) {
   if (!props.editable) return;
   event.preventDefault();
-  emit('select', task);
+  event.stopPropagation();
+  // 右键未选中的单元格时收敛为单选；已在多选内则保留批量目标
+  if (columnKey && !isCellSelected(task.id, columnKey)) {
+    emit('cell-select', { taskId: task.id, columnKey });
+  }
   const menuWidth = 168;
-  const menuHeight = 372;
+  const menuHeight = 620;
   contextMenu.value = {
     visible: true,
     x: Math.min(event.clientX, window.innerWidth - menuWidth - 8),
-    y: Math.min(event.clientY, window.innerHeight - menuHeight - 8),
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
     task,
+    columnKey,
   };
 }
 
@@ -862,10 +958,17 @@ function closeContextMenu() {
 }
 
 function emitContextAction(action: string) {
-  const task = contextMenu.value.task;
+  const { task, columnKey } = contextMenu.value;
   closeContextMenu();
   if (!task) return;
-  emit('context-action', { action, task });
+  emit('context-action', { action, task, columnKey: columnKey ?? undefined });
+}
+
+function emitStyleAction(action: string) {
+  const { task, columnKey } = contextMenu.value;
+  closeContextMenu();
+  if (!task) return;
+  emit('context-action', { action, task, columnKey: columnKey ?? undefined });
 }
 
 onMounted(() => {
@@ -1013,6 +1116,31 @@ onUnmounted(() => {
   position: relative;
   z-index: 3;
   background: var(--bg-card);
+}
+
+/* 自动换行：行高固定（与甘特图对齐），内容在单元格内折行显示 */
+.wbs-cell.is-wrap {
+  align-items: flex-start;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+.wbs-cell.is-wrap .ellipsis,
+.wbs-cell.is-wrap .task-name {
+  white-space: normal;
+  overflow: hidden;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.wbs-cell.is-align-center .name-cell {
+  justify-content: center;
+}
+
+.wbs-cell.is-align-right .name-cell {
+  justify-content: flex-end;
 }
 
 .wbs-head .wbs-cell {
@@ -1205,6 +1333,8 @@ onUnmounted(() => {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
   font-size: 13px;
   color: var(--text-regular, #606266);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 
 .wbs-context-menu .ctx-item {
@@ -1228,5 +1358,18 @@ onUnmounted(() => {
   height: 1px;
   margin: 4px 6px;
   background: var(--border-lighter, #ebeef5);
+}
+
+.wbs-context-menu .ctx-label {
+  padding: 4px 10px 2px;
+  font-size: 12px;
+  color: var(--text-placeholder, #909399);
+  user-select: none;
+}
+
+.wbs-context-menu .ctx-check {
+  float: right;
+  color: var(--primary-color, #409eff);
+  font-weight: 600;
 }
 </style>

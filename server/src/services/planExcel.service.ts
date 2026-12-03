@@ -63,6 +63,24 @@ export interface PlanExcelColumn {
   width: number;
 }
 
+/**
+ * 单元格自定义样式（与前端 PlanCellStyle 字段一致，稀疏存储）。
+ * 键为列 columnKey，`__row__` 为整行样式；颜色可为 #RGB / #RRGGBB / AARRGGBB。
+ */
+export interface PlanCellStyle {
+  fontFamily?: string;
+  /** 8~48 */
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  color?: string;
+  background?: string;
+  align?: 'left' | 'center' | 'right';
+  wrap?: boolean;
+}
+
 /** 导出列（不含「层级」，层级由 WBS + 缩进体现） */
 export const PLAN_EXPORT_COLUMNS: PlanExcelColumn[] = [
   { key: 'wbs', header: 'WBS', width: 10 },
@@ -146,6 +164,126 @@ const THIN_BORDER: Partial<ExcelJS.Borders> = {
   bottom: { style: 'thin', color: { argb: 'FFBFBFBF' } },
   right: { style: 'thin', color: { argb: 'FFBFBFBF' } },
 };
+
+/** 将 #RGB / #RRGGBB / RRGGBB / AARRGGBB 归一化为 ExcelJS 使用的 ARGB；非法值返回 null */
+export function normalizeExcelArgb(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let hex = value.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]+$/.test(hex)) return null;
+  if (hex.length === 3) {
+    hex = hex
+      .split('')
+      .map((char) => char + char)
+      .join('');
+  }
+  if (hex.length === 6) hex = `FF${hex}`;
+  if (hex.length !== 8) return null;
+  return hex.toUpperCase();
+}
+
+/** 归一化单元格样式：过滤非法类型/取值，颜色转为 ARGB */
+export function normalizePlanCellStyle(raw: unknown): PlanCellStyle {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const source = raw as Record<string, unknown>;
+  const style: PlanCellStyle = {};
+  if (typeof source.fontFamily === 'string' && source.fontFamily.trim()) {
+    style.fontFamily = source.fontFamily.trim().slice(0, 120);
+  }
+  if (typeof source.fontSize === 'number' && Number.isFinite(source.fontSize)) {
+    style.fontSize = Math.min(48, Math.max(8, Math.round(source.fontSize)));
+  }
+  for (const key of ['bold', 'italic', 'underline', 'strike', 'wrap'] as const) {
+    if (typeof source[key] === 'boolean') style[key] = source[key] as boolean;
+  }
+  const color = normalizeExcelArgb(source.color);
+  if (color) style.color = color;
+  const background = normalizeExcelArgb(source.background);
+  if (background) style.background = background;
+  if (source.align === 'left' || source.align === 'center' || source.align === 'right') {
+    style.align = source.align;
+  }
+  return style;
+}
+
+/**
+ * 导出列 key → 单元格样式可能使用的列 key。
+ * 前端列 key（type/durationDays/predecessor）排在后面，命中时优先生效。
+ */
+const EXPORT_COLUMN_STYLE_KEYS: Record<string, string[]> = {
+  wbs: ['wbs'],
+  name: ['name'],
+  taskType: ['taskType', 'type'],
+  startDate: ['startDate'],
+  endDate: ['endDate'],
+  duration: ['duration', 'durationDays'],
+  progress: ['progress'],
+  priority: ['priority'],
+  predecessors: ['predecessors', 'predecessor'],
+  assignees: ['assignees'],
+  notes: ['notes'],
+  deliverables: ['deliverables'],
+};
+
+/** 读取任务的 cell_styles（容错非对象值） */
+function readCellStyleMap(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** 解析导出列对应的单元格级样式（列 key 兼容前端与导出两套命名） */
+function resolveColumnCellStyle(
+  styleMap: Record<string, unknown>,
+  columnKey: string
+): PlanCellStyle {
+  const keys = EXPORT_COLUMN_STYLE_KEYS[columnKey] || [columnKey];
+  let style: PlanCellStyle = {};
+  for (const key of keys) {
+    style = { ...style, ...normalizePlanCellStyle(styleMap[key]) };
+  }
+  return style;
+}
+
+/**
+ * 应用单元格样式：行级为默认，单元格级覆盖行级；自定义字段优先于
+ * 里程碑/汇总行的默认底色与加粗，未设置字段保留默认。
+ */
+function applyPlanCellStyle(
+  cell: ExcelJS.Cell,
+  defaults: {
+    bold: boolean;
+    fill?: ExcelJS.Fill;
+    horizontal: ExcelJS.Alignment['horizontal'];
+    wrapText: boolean;
+  },
+  rowStyle: PlanCellStyle,
+  cellStyle: PlanCellStyle
+): void {
+  const style: PlanCellStyle = { ...rowStyle, ...cellStyle };
+
+  const font: Partial<ExcelJS.Font> = {};
+  if (defaults.bold) font.bold = true;
+  if (style.fontFamily) font.name = style.fontFamily;
+  if (style.fontSize) font.size = style.fontSize;
+  if (style.bold !== undefined) font.bold = style.bold;
+  if (style.italic !== undefined) font.italic = style.italic;
+  if (style.underline !== undefined) font.underline = style.underline;
+  if (style.strike !== undefined) font.strike = style.strike;
+  if (style.color) font.color = { argb: style.color };
+  if (Object.keys(font).length > 0) cell.font = font;
+
+  if (style.background) {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: style.background } };
+  } else if (defaults.fill) {
+    cell.fill = defaults.fill;
+  }
+
+  cell.alignment = {
+    vertical: 'middle',
+    horizontal: style.align || defaults.horizontal,
+    wrapText: style.wrap !== undefined ? style.wrap : defaults.wrapText,
+  };
+}
 
 /** 相邻列字母（用于合并标题单元格） */
 function columnLetter(index: number): string {
@@ -344,37 +482,33 @@ export async function buildPlanExcelBuffer(input: PlanExcelExportInput): Promise
       task.deliverables.map((item) => escapeExcelText(item.name)).join('; '),
     ];
 
+    // 行级样式作为默认，单元格级样式覆盖行级
+    const styleMap = readCellStyleMap(task.cellStyles);
+    const rowStyle = normalizePlanCellStyle(styleMap.__row__);
+    const defaultFill = isMilestone ? MILESTONE_FILL : isSummary ? SUMMARY_FILL : undefined;
+
     values.forEach((value, index) => {
       const cell = row.getCell(index + 1);
       cell.value = value;
       cell.border = THIN_BORDER;
-      cell.alignment = {
-        vertical: 'middle',
-        horizontal: index === 1 || index === 9 || index === 10 || index === 11 ? 'left' : 'center',
-        wrapText: index === 1 || index === 8 || index === 9 || index === 10 || index === 11,
-      };
+      applyPlanCellStyle(
+        cell,
+        {
+          bold: isMilestone || isSummary,
+          fill: defaultFill,
+          horizontal: index === 1 || index === 9 || index === 10 || index === 11 ? 'left' : 'center',
+          wrapText: index === 1 || index === 8 || index === 9 || index === 10 || index === 11,
+        },
+        rowStyle,
+        resolveColumnCellStyle(styleMap, PLAN_EXPORT_COLUMNS[index].key)
+      );
     });
-    // 任务名称按层级缩进
-    row.getCell(2).alignment = {
-      vertical: 'middle',
-      horizontal: 'left',
-      wrapText: true,
-      indent: Math.min(task.depth, 10),
-    };
+    // 任务名称按层级缩进（保留自定义的字体/对齐）
+    const nameCell = row.getCell(2);
+    nameCell.alignment = { ...nameCell.alignment, indent: Math.min(task.depth, 10) };
     row.getCell(6).numFmt = '0.##';
     row.getCell(7).numFmt = '0"%"';
 
-    if (isMilestone) {
-      for (let col = 1; col <= PLAN_EXPORT_COLUMNS.length; col += 1) {
-        row.getCell(col).fill = MILESTONE_FILL;
-        row.getCell(col).font = { bold: true };
-      }
-    } else if (isSummary) {
-      for (let col = 1; col <= PLAN_EXPORT_COLUMNS.length; col += 1) {
-        row.getCell(col).fill = SUMMARY_FILL;
-        row.getCell(col).font = { bold: true };
-      }
-    }
     row.height = 20;
     rowNumber += 1;
   }

@@ -11,8 +11,12 @@ import { canAccessProject, canEditProjectPlan } from '../services/permission.ser
 import {
   ApplyPlanAiResult,
   PlanAiError,
+  PlanAiRunStatus,
+  PlanAiRunType,
   applyPlanAiDraft,
   generatePlanDraft,
+  getPlanAiRunDetail,
+  listPlanAiRuns,
   reviewPlan,
 } from '../services/planAi.service';
 import { maybeCreateAutoSnapshot } from '../services/planVersion.service';
@@ -30,6 +34,14 @@ function parsePromptId(value: unknown): number | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const id = Number(value);
   return Number.isInteger(id) && id > 0 ? id : undefined;
+}
+
+function parseRunType(value: unknown): PlanAiRunType | undefined {
+  return value === 'generate' || value === 'review' ? value : undefined;
+}
+
+function parseRunStatus(value: unknown): PlanAiRunStatus | undefined {
+  return value === 'success' || value === 'failed' ? value : undefined;
 }
 
 /** 计划内容写操作成功后按策略生成自动快照（失败不影响主操作） */
@@ -229,4 +241,72 @@ export async function reviewPlanController(req: Request, res: Response) {
     }
     throw err;
   }
+}
+
+/**
+ * AI 运行记录列表（分页，可按 runType / status 筛选）
+ * GET /api/projects/:projectId/plan/ai/runs?page=&pageSize=&runType=&status=
+ * 权限：项目可见
+ */
+export async function listPlanAiRunsController(req: Request, res: Response) {
+  const userId = req.authUser!.id;
+  const projectId = parseProjectId(req);
+  if (projectId === null) {
+    res.status(400).json(fail('无效的项目ID'));
+    return;
+  }
+  if (!(await canAccessProject(userId, projectId))) {
+    res.status(403).json(fail('无权限：仅项目成员或项目总监可查看 AI 运行记录', 403));
+    return;
+  }
+
+  const rawRunType = req.query.runType ?? req.query.run_type;
+  if (rawRunType !== undefined && rawRunType !== '' && parseRunType(rawRunType) === undefined) {
+    res.status(400).json(fail('runType 仅支持 generate 或 review'));
+    return;
+  }
+  const rawStatus = req.query.status;
+  if (rawStatus !== undefined && rawStatus !== '' && parseRunStatus(rawStatus) === undefined) {
+    res.status(400).json(fail('status 仅支持 success 或 failed'));
+    return;
+  }
+
+  const page = Number(req.query.page ?? 1);
+  const pageSize = Number(req.query.pageSize ?? 20);
+  const result = await listPlanAiRuns(projectId, {
+    page,
+    pageSize,
+    runType: parseRunType(rawRunType),
+    status: parseRunStatus(rawStatus),
+  });
+  res.json(success(result));
+}
+
+/**
+ * AI 运行记录详情（统计与输出摘要，脱敏）
+ * GET /api/projects/:projectId/plan/ai/runs/:runId
+ */
+export async function getPlanAiRunDetailController(req: Request, res: Response) {
+  const userId = req.authUser!.id;
+  const projectId = parseProjectId(req);
+  if (projectId === null) {
+    res.status(400).json(fail('无效的项目ID'));
+    return;
+  }
+  const runId = Number(req.params.runId);
+  if (!Number.isInteger(runId) || runId <= 0) {
+    res.status(400).json(fail('无效的运行记录ID'));
+    return;
+  }
+  if (!(await canAccessProject(userId, projectId))) {
+    res.status(403).json(fail('无权限：仅项目成员或项目总监可查看 AI 运行记录', 403));
+    return;
+  }
+
+  const detail = await getPlanAiRunDetail(projectId, runId);
+  if (!detail) {
+    res.status(404).json(fail('运行记录不存在'));
+    return;
+  }
+  res.json(success(detail));
 }

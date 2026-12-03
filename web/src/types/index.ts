@@ -218,6 +218,26 @@ export interface PlanLink {
   sortOrder: number;
 }
 
+/**
+ * 单元格样式（plan_tasks.cell_styles 的值）
+ * 键为列 columnKey；`__row__` 为整行样式。字段缺失时按默认样式渲染。
+ */
+export interface PlanCellStyle {
+  fontFamily?: string;
+  /** 8~48 */
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  /** #RRGGBB 或 #RGB */
+  color?: string;
+  /** #RRGGBB 或 #RGB */
+  background?: string;
+  align?: 'left' | 'center' | 'right';
+  wrap?: boolean;
+}
+
 /** 计划任务（扁平先序列表，含 WBS 编号与深度） */
 export interface PlanTask {
   id: number;
@@ -775,4 +795,64 @@ export interface PlanAiReviewResult {
   durationMs: number;
   runId: number | null;
   aiError: string | null;
+}
+
+/** AI 运行记录类型 */
+export type PlanAiRunType = 'generate' | 'review';
+export type PlanAiRunStatus = 'success' | 'failed';
+
+/** AI 运行记录 token 用量（缺失时整体为 null） */
+export interface PlanAiRunUsageSummary {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+/** AI 运行记录列表项（脱敏，不含提示词与完整输出） */
+export interface PlanAiRunListItem {
+  id: number;
+  runType: PlanAiRunType;
+  provider: string | null;
+  model: string | null;
+  status: string;
+  durationMs: number | null;
+  usage: PlanAiRunUsageSummary | null;
+  createdBy: number | null;
+  createdByName: string | null;
+  createdAt: string;
+  errorSummary: string | null;
+}
+
+/** AI 运行记录列表结果 */
+export interface PlanAiRunListResult {
+  items: PlanAiRunListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/** AI 运行记录详情（统计与输出摘要） */
+export interface PlanAiRunDetail extends PlanAiRunListItem {
+  summary: {
+    mode: string | null;
+    planName: string | null;
+    taskCount: number | null;
+    maxDepth: number | null;
+    taskTypes: Record<string, number> | null;
+    warningCount: number;
+    score: number | null;
+    issueCount: number | null;
+    bySeverity: Record<string, number> | null;
+    byType: Record<string, number> | null;
+    truncated: boolean | null;
+    reviewSummary: string | null;
+  };
+}
+
+/** AI 运行记录列表查询参数 */
+export interface PlanAiRunQuery {
+  page?: number;
+  pageSize?: number;
+  runType?: PlanAiRunType;
+  status?: PlanAiRunStatus;
 }

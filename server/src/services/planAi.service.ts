@@ -1210,6 +1210,242 @@ async function recordAiRun(record: AiRunRecord): Promise<number | null> {
   }
 }
 
+// ==================== 运行记录查询 ====================
+
+export type PlanAiRunStatus = 'success' | 'failed';
+
+export interface PlanAiRunListQuery {
+  page: number;
+  pageSize: number;
+  runType?: PlanAiRunType;
+  status?: PlanAiRunStatus;
+}
+
+export interface PlanAiRunUsageSummary {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface PlanAiRunListItem {
+  id: number;
+  runType: PlanAiRunType;
+  provider: string | null;
+  model: string | null;
+  status: string;
+  durationMs: number | null;
+  usage: PlanAiRunUsageSummary | null;
+  createdBy: number | null;
+  createdByName: string | null;
+  createdAt: string;
+  errorSummary: string | null;
+}
+
+export interface PlanAiRunListResult {
+  items: PlanAiRunListItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+/** 单条运行详情：只返回统计与输出摘要，不含提示词 / Key / 完整输出 JSON */
+export interface PlanAiRunDetail extends PlanAiRunListItem {
+  summary: {
+    mode: string | null;
+    planName: string | null;
+    taskCount: number | null;
+    maxDepth: number | null;
+    taskTypes: Record<string, number> | null;
+    warningCount: number;
+    score: number | null;
+    issueCount: number | null;
+    bySeverity: Record<string, number> | null;
+    byType: Record<string, number> | null;
+    truncated: boolean | null;
+    reviewSummary: string | null;
+  };
+}
+
+interface AiRunRow {
+  id: number;
+  run_type: PlanAiRunType;
+  provider: string | null;
+  meta_provider: string | null;
+  meta_model: string | null;
+  status: string;
+  error_message: string | null;
+  created_by: number | null;
+  created_by_name: string | null;
+  created_at: string | Date;
+  duration_ms: string | null;
+  prompt_tokens: string | null;
+  completion_tokens: string | null;
+  total_tokens: string | null;
+}
+
+interface AiRunDetailRow extends AiRunRow {
+  mode: string | null;
+  plan_name: string | null;
+  task_count: string | null;
+  max_depth: string | null;
+  task_types: Record<string, number> | null;
+  score: string | null;
+  issue_count: string | null;
+  by_severity: Record<string, number> | null;
+  by_type: Record<string, number> | null;
+  truncated: string | null;
+  review_summary: string | null;
+  warning_count: number | null;
+}
+
+/** output_json.meta 中的数值字段容错：缺失 / 非数值统一返回 null */
+function parseMetaNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function parseMetaBoolean(value: unknown): boolean | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'boolean') return value;
+  return value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : null;
+}
+
+function toIsoString(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
+/** 行 → 列表项（耗时 / token 缺失时返回 null，前端展示兜底） */
+function mapAiRunListItem(row: AiRunRow): PlanAiRunListItem {
+  const promptTokens = parseMetaNumber(row.prompt_tokens);
+  const completionTokens = parseMetaNumber(row.completion_tokens);
+  const totalTokens = parseMetaNumber(row.total_tokens);
+  const hasUsage = promptTokens !== null || completionTokens !== null || totalTokens !== null;
+  return {
+    id: row.id,
+    runType: row.run_type,
+    provider: row.provider || row.meta_provider || null,
+    model: row.meta_model || null,
+    status: row.status,
+    durationMs: parseMetaNumber(row.duration_ms),
+    usage: hasUsage
+      ? {
+          promptTokens: promptTokens ?? 0,
+          completionTokens: completionTokens ?? 0,
+          totalTokens: totalTokens ?? 0,
+        }
+      : null,
+    createdBy: row.created_by,
+    createdByName: row.created_by_name ?? null,
+    createdAt: toIsoString(row.created_at),
+    errorSummary: row.error_message || null,
+  };
+}
+
+/** 列表公共字段（避免返回提示词与完整输出 JSON） */
+const AI_RUN_SELECT_FIELDS = `
+  r.id, r.run_type, r.provider, r.status, r.error_message, r.created_by, r.created_at,
+  u.display_name AS created_by_name,
+  r.output_json->'meta'->>'provider' AS meta_provider,
+  r.output_json->'meta'->>'model' AS meta_model,
+  r.output_json->'meta'->>'durationMs' AS duration_ms,
+  r.output_json->'meta'->'usage'->>'promptTokens' AS prompt_tokens,
+  r.output_json->'meta'->'usage'->>'completionTokens' AS completion_tokens,
+  r.output_json->'meta'->'usage'->>'totalTokens' AS total_tokens`;
+
+/** 分页查询 AI 运行记录（按项目，支持 run_type / status 筛选） */
+export async function listPlanAiRuns(
+  projectId: number,
+  query: PlanAiRunListQuery
+): Promise<PlanAiRunListResult> {
+  const safePage = Number.isInteger(query.page) && query.page > 0 ? query.page : 1;
+  const safeSize =
+    Number.isInteger(query.pageSize) && query.pageSize > 0
+      ? Math.min(query.pageSize, 100)
+      : 20;
+
+  const conditions: string[] = ['r.project_id = $1'];
+  const params: unknown[] = [projectId];
+  if (query.runType) {
+    params.push(query.runType);
+    conditions.push(`r.run_type = $${params.length}`);
+  }
+  if (query.status) {
+    params.push(query.status);
+    conditions.push(`r.status = $${params.length}`);
+  }
+  const where = conditions.join(' AND ');
+
+  const countRow = await queryOne<{ total: string }>(
+    `SELECT COUNT(*)::text AS total FROM plan_ai_runs r WHERE ${where}`,
+    params
+  );
+  const total = Number(countRow?.total ?? 0);
+
+  const rows = await queryMany<AiRunRow>(
+    `SELECT ${AI_RUN_SELECT_FIELDS}
+     FROM plan_ai_runs r
+     LEFT JOIN users u ON u.id = r.created_by
+     WHERE ${where}
+     ORDER BY r.created_at DESC, r.id DESC
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+    [...params, safeSize, (safePage - 1) * safeSize]
+  );
+
+  return {
+    items: rows.map(mapAiRunListItem),
+    total,
+    page: safePage,
+    pageSize: safeSize,
+  };
+}
+
+/** 单条运行详情（统计 + 输出摘要，脱敏） */
+export async function getPlanAiRunDetail(
+  projectId: number,
+  runId: number
+): Promise<PlanAiRunDetail | null> {
+  const row = await queryOne<AiRunDetailRow>(
+    `SELECT ${AI_RUN_SELECT_FIELDS},
+       r.output_json->>'mode' AS mode,
+       r.output_json->>'planName' AS plan_name,
+       r.output_json->>'taskCount' AS task_count,
+       r.output_json->>'maxDepth' AS max_depth,
+       r.output_json->'taskTypes' AS task_types,
+       r.output_json->>'score' AS score,
+       r.output_json->>'issueCount' AS issue_count,
+       r.output_json->'bySeverity' AS by_severity,
+       r.output_json->'byType' AS by_type,
+       r.output_json->>'truncated' AS truncated,
+       r.output_json->>'summary' AS review_summary,
+       CASE WHEN jsonb_typeof(r.output_json->'warnings') = 'array'
+            THEN jsonb_array_length(r.output_json->'warnings') ELSE 0 END AS warning_count
+     FROM plan_ai_runs r
+     LEFT JOIN users u ON u.id = r.created_by
+     WHERE r.id = $1 AND r.project_id = $2`,
+    [runId, projectId]
+  );
+  if (!row) return null;
+
+  return {
+    ...mapAiRunListItem(row),
+    summary: {
+      mode: row.mode ?? null,
+      planName: row.plan_name ?? null,
+      taskCount: parseMetaNumber(row.task_count),
+      maxDepth: parseMetaNumber(row.max_depth),
+      taskTypes: row.task_types ?? null,
+      warningCount: row.warning_count ?? 0,
+      score: parseMetaNumber(row.score),
+      issueCount: parseMetaNumber(row.issue_count),
+      bySeverity: row.by_severity ?? null,
+      byType: row.by_type ?? null,
+      truncated: parseMetaBoolean(row.truncated),
+      reviewSummary: row.review_summary ?? null,
+    },
+  };
+}
+
 // ==================== 生成 ====================
 
 function buildGenerateUserMessage(

@@ -45,6 +45,9 @@ import type {
   PlanAiApplyInput,
   PlanAiApplyResult,
   PlanAiReviewResult,
+  PlanAiRunDetail,
+  PlanAiRunListResult,
+  PlanAiRunQuery,
 } from '../types';
 
 // ==================== 认证 ====================
@@ -267,9 +270,12 @@ export interface PlanLinkUpdateInput {
   baseVersion: number;
 }
 
-/** 确认导入入参（previewToken 来自预览接口） */
+/** 确认导入入参 */
 export interface PlanImportApplyInput {
-  previewToken: string;
+  /** 重新上传的原始 Excel（优先使用，不依赖预览缓存） */
+  file?: File;
+  /** 预览凭证，仅在无法重新上传文件时作为兜底 */
+  previewToken?: string;
   mode: PlanImportMode;
   /** 覆盖导入必须为 true（二次确认） */
   confirm: boolean;
@@ -498,8 +504,18 @@ export const planApi = {
     );
   },
   /** 确认导入（追加 / 覆盖，覆盖需 confirm=true） */
-  applyImport: (projectId: number, data: PlanImportApplyInput) =>
-    request.post<PlanImportApplyResult>(`/projects/${projectId}/plan/import/apply`, data),
+  applyImport: (projectId: number, data: PlanImportApplyInput) => {
+    const form = new FormData();
+    if (data.file) form.append('file', data.file);
+    if (data.previewToken) form.append('previewToken', data.previewToken);
+    form.append('mode', data.mode);
+    form.append('confirm', data.confirm ? 'true' : 'false');
+    form.append('baseVersion', String(data.baseVersion));
+    return request.post<PlanImportApplyResult>(
+      `/projects/${projectId}/plan/import/apply`,
+      form
+    );
+  },
 };
 
 // ==================== 计划分享（登录后管理） ====================
@@ -545,6 +561,12 @@ export const planAiApi = {
     request.post<PlanAiReviewResult>(`/projects/${projectId}/plan/ai/review`, data || {}, {
       timeout: 180000,
     }),
+  /** AI 运行记录列表（分页，可按类型 / 状态筛选） */
+  listRuns: (projectId: number, params: PlanAiRunQuery = {}) =>
+    request.get<PlanAiRunListResult>(`/projects/${projectId}/plan/ai/runs`, { params }),
+  /** AI 运行记录详情（统计与输出摘要） */
+  getRun: (projectId: number, runId: number) =>
+    request.get<PlanAiRunDetail>(`/projects/${projectId}/plan/ai/runs/${runId}`),
 };
 
 /** 统一响应信封（公开分享接口未经过全局拦截器） */interface ApiEnvelope<T> {
