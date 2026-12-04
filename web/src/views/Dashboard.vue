@@ -66,6 +66,34 @@
       </el-col>
     </el-row>
 
+    <!-- 我的 AI 用量（仅统计当前登录用户本人） -->
+    <el-card shadow="never" class="ai-usage-card" v-loading="aiUsageLoading">
+      <template #header>
+        <div class="dist-header">
+          <span class="card-title">我的 AI 用量</span>
+          <span class="dist-hint">近 30 天 · 仅统计本人调用</span>
+        </div>
+      </template>
+      <div class="ai-usage-grid">
+        <div class="ai-metric">
+          <div class="ai-metric-value">{{ fmtAiNum(aiUsage?.totals.calls) }}</div>
+          <div class="ai-metric-label">调用次数</div>
+        </div>
+        <div class="ai-metric">
+          <div class="ai-metric-value">{{ fmtAiNum(aiUsage?.totals.totalTokens) }}</div>
+          <div class="ai-metric-label">Token 消耗</div>
+        </div>
+        <div class="ai-metric">
+          <div class="ai-metric-value">{{ fmtAiDuration(aiUsage?.totals.avgDurationMs) }}</div>
+          <div class="ai-metric-label">平均响应耗时</div>
+        </div>
+        <div class="ai-metric">
+          <div class="ai-metric-value">{{ aiUsage ? aiUsage.totals.successRate + '%' : '-' }}</div>
+          <div class="ai-metric-label">调用成功率</div>
+        </div>
+      </div>
+    </el-card>
+
     <!-- 快捷操作 -->
     <el-row :gutter="16" class="action-row">
       <el-col :xs="24" :sm="12" :md="8">
@@ -158,7 +186,7 @@ import {
   ChatDotRound,
   ArrowRight,
 } from '@element-plus/icons-vue';
-import { logApi, projectApi } from '../api';
+import { logApi, projectApi, aiUsageApi, type AiUsagePersonal } from '../api';
 import { useUserStore } from '../stores/user';
 import type { LogStats, Project } from '../types';
 
@@ -176,6 +204,22 @@ const stats = ref<LogStats>({
   byProject: [],
 });
 const projects = ref<Project[]>([]);
+
+// 我的 AI 用量
+const aiUsage = ref<AiUsagePersonal | null>(null);
+const aiUsageLoading = ref(false);
+
+function fmtAiNum(n?: number | null): string {
+  if (n === null || n === undefined) return '-';
+  if (n >= 100_000_000) return (n / 100_000_000).toFixed(1) + ' 亿';
+  if (n >= 10_000) return (n / 10_000).toFixed(1) + ' 万';
+  return n.toLocaleString();
+}
+
+function fmtAiDuration(ms?: number | null): string {
+  if (!ms) return '-';
+  return ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : ms + ' ms';
+}
 
 const greeting = computed(() => {
   const h = new Date().getHours();
@@ -246,7 +290,20 @@ function barWidth(cnt: number) {
   return Math.max(8, (cnt / max) * 100);
 }
 
+async function loadAiUsage() {
+  aiUsageLoading.value = true;
+  try {
+    const res = await aiUsageApi.my(30);
+    aiUsage.value = res.data;
+  } catch {
+    // 用量接口异常不影响工作台其他内容
+  } finally {
+    aiUsageLoading.value = false;
+  }
+}
+
 onMounted(async () => {
+  loadAiUsage();
   try {
     const [statsRes, projectRes] = await Promise.all([logApi.stats(), projectApi.list()]);
     stats.value = statsRes.data;
@@ -413,6 +470,42 @@ onMounted(async () => {
   font-size: 13px;
   color: var(--text-secondary);
   margin-top: 3px;
+}
+
+/* 我的 AI 用量 */
+.ai-usage-card {
+  margin: 4px 0 12px;
+}
+
+.ai-usage-card :deep(.el-card__body) {
+  padding: 16px 18px;
+}
+
+.ai-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+.ai-metric {
+  text-align: center;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: #f8f9fb;
+}
+
+.ai-metric-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--primary-color, #409eff);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ai-metric-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 4px;
 }
 
 /* 快捷操作 */
@@ -615,6 +708,9 @@ onMounted(async () => {
   }
   .trend-chart {
     gap: 4px;
+  }
+  .ai-usage-grid {
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 </style>

@@ -81,7 +81,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessageBox } from 'element-plus';
 import { useUserStore } from '../../stores/user';
@@ -97,7 +97,13 @@ const appStore = useAppStore();
 const configStore = useConfigStore();
 
 const drawerVisible = ref(false);
-const collapsed = ref(false);
+
+// 侧边栏折叠状态持久化
+const SIDEBAR_COLLAPSED_KEY = 'matelog_sidebar_collapsed';
+const collapsed = ref(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1');
+watch(collapsed, (value) => {
+  localStorage.setItem(SIDEBAR_COLLAPSED_KEY, value ? '1' : '0');
+});
 
 const isMobile = computed(() => appStore.isMobile);
 const routeTitle = computed(() => (route.meta.title as string) || '');

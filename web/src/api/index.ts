@@ -1012,24 +1012,35 @@ export const aiConfigApi = {
 };
 
 // ==================== AI 用量统计（仅项目总监/管理员） ====================
+export interface AiUsageTotals {
+  calls: number;
+  successCalls: number;
+  successRate: number;
+  totalTokens: number;
+  promptTokens: number;
+  completionTokens: number;
+  avgDurationMs: number;
+}
+
 export interface AiUsageOverview {
   days: number;
-  totals: {
-    calls: number;
-    successCalls: number;
-    successRate: number;
-    totalTokens: number;
-    promptTokens: number;
-    completionTokens: number;
-    avgDurationMs: number;
-  };
+  totals: AiUsageTotals;
   daily: { day: string; calls: number; totalTokens: number; avgDurationMs: number }[];
   byFeature: { feature: string; calls: number; totalTokens: number; avgDurationMs: number }[];
   byUser: { username: string; displayName: string; calls: number; totalTokens: number; avgDurationMs: number }[];
 }
 
+/** 当前登录用户自己的 AI 用量 */
+export interface AiUsagePersonal {
+  days: number;
+  totals: AiUsageTotals;
+}
+
 export const aiUsageApi = {
+  /** 全局用量（仅项目总监/管理员） */
   overview: (days: number) => request.get<AiUsageOverview>('/ai-usage/overview', { params: { days } }),
+  /** 个人用量（所有登录用户） */
+  my: (days = 30) => request.get<AiUsagePersonal>('/ai-usage/my', { params: { days } }),
 };
 
 // ==================== 菜单可见性 ====================

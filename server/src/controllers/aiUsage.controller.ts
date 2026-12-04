@@ -145,3 +145,50 @@ export async function overview(req: Request, res: Response) {
     })
   );
 }
+
+/**
+ * 当前登录用户自己的 AI 用量（工作台卡片使用，所有登录用户可见）
+ * GET /api/ai-usage/my?days=30
+ */
+export async function myOverview(req: Request, res: Response) {
+  const userId = req.authUser!.id;
+  const days = Math.min(Math.max(parseInt(String(req.query.days || '30'), 10) || 30, 1), 365);
+
+  const totals = await queryOne<{
+    calls: number;
+    success_calls: number;
+    total_tokens: string | null;
+    prompt_tokens: string | null;
+    completion_tokens: string | null;
+    avg_duration_ms: string | null;
+  }>(
+    `SELECT COUNT(*)::int AS calls,
+            COUNT(*) FILTER (WHERE status = 'success')::int AS success_calls,
+            SUM(total_tokens)::text AS total_tokens,
+            SUM(prompt_tokens)::text AS prompt_tokens,
+            SUM(completion_tokens)::text AS completion_tokens,
+            ROUND(AVG(duration_ms))::text AS avg_duration_ms
+     FROM ai_usage_logs
+     WHERE user_id = $1 AND created_at >= NOW() - ($2 || ' days')::interval`,
+    [userId, days]
+  );
+
+  const toNum = (v: string | null | undefined) => (v ? parseInt(v, 10) : 0);
+  res.json(
+    success({
+      days,
+      totals: {
+        calls: totals?.calls ?? 0,
+        successCalls: totals?.success_calls ?? 0,
+        successRate:
+          totals && totals.calls > 0
+            ? Math.round((totals.success_calls / totals.calls) * 100)
+            : 100,
+        totalTokens: toNum(totals?.total_tokens),
+        promptTokens: toNum(totals?.prompt_tokens),
+        completionTokens: toNum(totals?.completion_tokens),
+        avgDurationMs: toNum(totals?.avg_duration_ms),
+      },
+    })
+  );
+}
