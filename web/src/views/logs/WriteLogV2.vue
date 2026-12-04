@@ -617,8 +617,8 @@ async function runAssist() {
     if (data && data.action === 'done' && data.result) {
       // 卡片与 result 使用同一引用：卡片内手动编辑的内容也会随保存提交
       msg.logResult = { ...data.result };
-      result.value = msg.logResult;
-      result.value.score = data.score;
+      result.value = msg.logResult ?? null;
+      if (result.value) result.value.score = data.score;
       pendingQuestions.value = [];
       msg.text =
         `✅ 质量检查通过${data.score != null ? `（${data.score} 分）` : ''}：${data.summary || '日志已按「好日志规范」优化生成'}\n\n` +

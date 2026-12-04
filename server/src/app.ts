@@ -7,6 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import { env } from './config/env';
 import router from './routes';
+import publicRouter from './routes/public';
 import { errorHandler } from './middleware/errorHandler';
 import initDb from './scripts/initDb';
 import { success, fail } from './utils/response';
@@ -43,6 +44,9 @@ app.post('/api/setup', async (req, res) => {
     res.status(500).json(fail(`初始化失败: ${(err as Error).message}`, 500));
   }
 });
+
+// 公开路由（免登录计划分享），先于业务路由挂载
+app.use('/api/public', publicRouter);
 
 // 业务路由
 app.use('/api', router);

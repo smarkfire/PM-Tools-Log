@@ -301,21 +301,21 @@
       </template>
       <template #footer>
         <el-button
-          v-if="currentLog.user_id === userStore.user?.id && canDirectEdit(currentLog)"
+          v-if="currentLog && currentLog.user_id === userStore.user?.id && canDirectEdit(currentLog)"
           type="primary"
           @click="handleEditLog(currentLog)"
         >
           编辑此日志
         </el-button>
         <el-button
-          v-else-if="currentLog.user_id === userStore.user?.id && currentLog.edit_approval_status === 'pending'"
+          v-else-if="currentLog && currentLog.user_id === userStore.user?.id && currentLog.edit_approval_status === 'pending'"
           type="info"
           disabled
         >
           修改申请审批中
         </el-button>
         <el-button
-          v-else-if="currentLog.user_id === userStore.user?.id"
+          v-else-if="currentLog && currentLog.user_id === userStore.user?.id"
           type="warning"
           @click="handleApplyEdit(currentLog)"
         >

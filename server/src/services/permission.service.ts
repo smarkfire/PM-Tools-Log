@@ -115,6 +115,41 @@ export async function canManageProject(userId: number, projectId: number): Promi
 }
 
 /**
+ * 判断用户是否为某项目的小组长（项目角色 project_role = 'leader'）
+ */
+export async function isProjectLeader(userId: number, projectId: number): Promise<boolean> {
+  const row = await queryOne(
+    `SELECT 1 FROM project_members WHERE user_id = $1 AND project_id = $2 AND project_role = 'leader'`,
+    [userId, projectId]
+  );
+  return !!row;
+}
+
+/**
+ * 判断用户是否可编辑某项目的计划
+ * 规则：项目总监/管理员、项目经理、项目角色为 leader 的小组长
+ */
+export async function canEditProjectPlan(userId: number, projectId: number): Promise<boolean> {
+  if (await isDirector(userId)) return true;
+  if (await isProjectManager(userId, projectId)) return true;
+  return isProjectLeader(userId, projectId);
+}
+
+/**
+ * 判断用户是否可管理某项目计划的分享（仅总监/管理员、项目经理；小组长不可）
+ */
+export async function canManagePlanShares(userId: number, projectId: number): Promise<boolean> {
+  return canManageProject(userId, projectId);
+}
+
+/**
+ * 判断用户是否可恢复某项目计划的版本（仅总监/管理员、项目经理；小组长可保存但不可恢复）
+ */
+export async function canRestorePlanVersion(userId: number, projectId: number): Promise<boolean> {
+  return canManageProject(userId, projectId);
+}
+
+/**
  * 判断用户是否可以查看目标用户的日志
  */
 export async function canViewUserLogs(currentUserId: number, targetUserId: number): Promise<boolean> {

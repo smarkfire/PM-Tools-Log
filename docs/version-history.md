@@ -13,6 +13,7 @@
 | v1.4.1 | 2026-11-08（第五次部署） | `v1.4.1` | 修复：新版填报质量检查缺小组信息时未强制提示补充 |
 | v1.5.0 | 2026-11-08（第五次部署） | `v1.5.0` | 工作台首页改造：角色视图切换 + 本周填写进度 + 近 7 日趋势图 |
 | v1.5.1 | 2026-11-16（第六次部署） | `v1.5.1` | 质检建议勾选修订（返回修改按选中建议 AI 修订日志）+ 我的日志列表合并展示新旧版日志与来源标记 |
+| v1.6.0 | 2026-12-03（第七次部署） | `v1.6.0` | 项目计划管理：WBS 任务树 + 甘特图 + 依赖排期 + 版本/分享 + AI 生成质检 + Excel 导入导出 |
 
 ---
 
@@ -363,3 +364,110 @@ git checkout v1.1.0   # 或拉取 main 分支最新代码
 ### 说明
 
 - 无数据库表结构变更，无升级 SQL；部署代码即可
+
+---
+
+## v1.6.0 · 项目计划管理上线（2026-12-03）
+
+### 一、新增功能
+
+#### 1. 项目计划与 WBS 任务树
+- 新增「项目计划」菜单：一项目一计划，列表展示计划状态、任务数与我在项目中的角色，点击进入计划编辑器
+- WBS 任务树支持任务 / 子任务 / 里程碑（`task_type`），自动生成 WBS 编号；支持新增、上/下插入、升级/降级、拖拽调整层级与顺序、删除级联
+- 任务属性：起止日期、工期、进度、优先级、排期模式（自动 / 手动）、备注；里程碑交付物与任务链接（超链接 / 附件地址，仅存 URL 且限 http/https）
+
+#### 2. 甘特图与依赖排期
+- 自研甘特图与 WBS 表格双向联动（选中、滚动、折叠、筛选）；甘特图支持显示/隐藏、缩放、行高、依赖线、今日线、周末、进度、里程碑、着色依据、标签字段、关键路径开关与颜色配置
+- 前置 / 后置依赖双向可见，支持 FS / SS / FF / SF 四种类型与 lag（可为负）；应用层做环检测；配置计划工作日历后，依赖或日历变更可自动排期 / 重排
+- 关键路径计算与展示；甘特图可导出 PNG（当前视图 / 完整时间轴，1x / 2x）
+
+#### 3. 资源、列配置与版本
+- 任务资源分配：从项目成员中选择，记录投入比例、计划工时与角色；非项目成员由服务端拒绝
+- 列配置：计划级默认 + 用户级覆盖（列显隐、宽度、排序、自定义列）
+- 计划版本快照：保存 / 列表 / 详情 / 恢复 / 删除；恢复前自动快照；总监/管理员与项目经理可恢复，小组长可保存但不可恢复
+
+#### 4. 免登录分享
+- 计划可生成免登录只读分享链接（前端路由 `/share/plan/:token`），支持访问密码、有效期、撤销、失败锁定（连续 5 次失败锁 15 分钟）与访问计数
+- 分享数据脱敏（备注等字段默认隐藏）；公开接口按 IP + token 限流，统一设置 `no-store` / `no-referrer` / `noindex` 响应头
+
+#### 5. AI 生成与质检
+- 支持 AI 生成项目计划草稿（可追加 / 覆盖应用）、计划质检与问题定位；提示词配置页新增项目计划提示词页签
+- AI 运行记录写入 `plan_ai_runs`（提示词快照、输入输出、状态），便于复现与排障
+
+#### 6. Excel 导入导出
+- 导出计划为 Excel；提供导入模板；导入支持预览校验与追加 / 覆盖两种模式（覆盖需二次确认），事务内失败回滚
+
+### 二、数据库变更（10 张新增表）
+
+本版本只新增表，不修改、不删除任何已有表与业务数据：
+
+| 新增表 | 用途 |
+|---|---|
+| `project_plans` | 项目计划主表（一项目一计划，含工作日历、设置、乐观锁版本） |
+| `plan_tasks` | 任务 / 子任务 / 里程碑（邻接表 + 排序，WBS 编码与层级缓存） |
+| `plan_task_dependencies` | 前置 / 后置依赖（FS/SS/FF/SF + lag） |
+| `plan_task_assignees` | 任务资源分配（投入比例、计划工时、角色） |
+| `plan_task_deliverables` | 里程碑交付物（名称 / 说明 / 排序） |
+| `plan_task_links` | 任务链接（超链接 / 附件地址） |
+| `plan_columns` | 列配置（计划级默认 + 用户级覆盖） |
+| `plan_versions` | 计划版本快照（JSONB 全量快照 + 元数据） |
+| `plan_shares` | 免登录分享（token、密码哈希、有效期、失败锁定） |
+| `plan_ai_runs` | AI 运行记录（生成 / 质检） |
+
+> 部署时 `server/src/scripts/initDb.ts` 会幂等创建上述表；已有数据库可执行升级脚本提前建表，两种方式结果一致。
+
+### 三、升级操作步骤（v1.5.x → v1.6.0）
+
+```bash
+# 1. 备份数据库（必做）
+pg_dump -h <主机> -p 5432 -U <用户> -Fc -d <数据库名> > backup_before_v1.6.0.dump
+
+# 2. 执行升级脚本（幂等，可重复执行；仅新增 10 张表）
+psql -h <主机> -p 5432 -U <用户> -d <数据库名> -f server/sql/upgrade_v1.5.0_to_v1.6.0_plan.sql
+
+# 3. 部署 v1.6.0 代码（对应 Git 标签 v1.6.0）
+git checkout v1.6.0   # 或拉取 main 分支最新代码
+
+# 4. 安装依赖并重启服务
+cd server && npm install
+cd ../web && npm install && npm run build
+# 按实际部署方式重启后端进程 / 重新发布静态资源
+```
+
+升级脚本见 [server/sql/upgrade_v1.5.0_to_v1.6.0_plan.sql](../server/sql/upgrade_v1.5.0_to_v1.6.0_plan.sql)，文件末尾附有校验 SQL（表清单、索引、唯一约束、字段注释），执行后可逐条核对。
+
+### 四、回滚方式
+
+本版本仅新增 10 张表，回滚即按依赖逆序删除这些表；**删除会丢失全部计划相关数据，执行前请先备份或单独导出 `plan_%` / `project_plans` 表**。回滚 SQL 已在升级脚本末尾以注释形式提供，确认后取消注释执行：
+
+```sql
+DROP TABLE IF EXISTS plan_versions;
+DROP TABLE IF EXISTS plan_ai_runs;
+DROP TABLE IF EXISTS plan_shares;
+DROP TABLE IF EXISTS plan_columns;
+DROP TABLE IF EXISTS plan_task_links;
+DROP TABLE IF EXISTS plan_task_deliverables;
+DROP TABLE IF EXISTS plan_task_assignees;
+DROP TABLE IF EXISTS plan_task_dependencies;
+DROP TABLE IF EXISTS plan_tasks;
+DROP TABLE IF EXISTS project_plans;
+```
+
+回滚数据库后，将代码回退到 v1.5.x 并重启服务即可；已有日志、报告、用户等业务数据不受影响。
+
+### 五、部署与配置注意
+
+- **公开路由**：`/api/public` 已在 `server/src/app.ts` 中于业务路由之前挂载，用于免登录计划分享（`GET /api/public/plan-shares/:token`、`POST .../unlock`、`GET .../data`），无需登录鉴权。
+- **反向代理**：分享页是前端 SPA 路由 `/share/plan/:token`，Nginx 等反向代理必须对非 `/api` 路径回退 `index.html`（例如 `try_files $uri $uri/ /index.html;`），否则直接打开分享链接会 404；Vercel 的 `vercel.json` 已包含 SPA 回退，无需额外配置。
+- **新增依赖**：后端新增 `exceljs`（^4.4.0，Excel 导入导出）与 `multer` 2.x（^2.5.0，导入文件上传，配合 `@types/multer`）；升级后请在 `server/` 重新执行 `npm install`。
+- **环境变量**：
+  - `JWT_SECRET`：生产环境必须设置为随机长字符串（登录鉴权与分享票据均依赖）。
+  - AI 相关：`QWEN_API_KEY` / `DEEPSEEK_API_KEY`（可留空，改由系统设置或用户个人设置配置）、`QWEN_BASE_URL` / `QWEN_MODEL` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL`；计划 AI 生成 / 质检耗时较长，建议按部署方式设置 `AI_TIMEOUT_MS`（默认 180000ms，Vercel 函数超时需同步覆盖）。
+  - `SETUP_KEY`：使用 `POST /api/setup` 远程初始化数据库时必填。
+  - 数据库连接：本地使用 `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME`，Vercel / Supabase 使用 `DATABASE_URL`（连接池地址）。
+- **权限说明**：项目成员可查看计划；项目总监 / 系统管理员、项目经理、小组长可编辑计划；分享管理与版本恢复仅项目总监 / 系统管理员与项目经理可用。
+
+### 六、说明
+
+- 无既有表结构变更；从 v1.5.x 升级不会影响历史日志、报告、审批与消息数据。
+- 回滚到 v1.5.x 后，前端请勿继续访问 `/share/plan/:token` 分享链接。

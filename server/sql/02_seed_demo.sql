@@ -304,3 +304,135 @@ FROM (VALUES
   ('deepseek_model',   'deepseek-chat', 'DeepSeek模型')
 ) AS v(key, value, descr)
 WHERE NOT EXISTS (SELECT 1 FROM system_config WHERE system_config.config_key = v.key);
+
+-- ============================================================
+-- 8. 项目计划演示数据（v1.6.0）
+--    幂等：计划按 project_id 唯一；任务按 (plan_id, name)；依赖/资源按唯一约束；
+--    交付物按 (plan_id, task_id, name)。仅在演示项目与演示用户存在时插入。
+--    构成：1 个计划、4 级 WBS 任务树（12 个任务）+ 2 个里程碑、
+--          3 条依赖（FS×2、SS×1）、8 条资源分配、4 个交付物。
+-- ============================================================
+
+-- 8.1 计划主表（一项目一计划）
+INSERT INTO project_plans (project_id, name, description, start_date, end_date, calendar, settings, version, created_by)
+SELECT p.id, '智慧园区平台实施计划',
+       '演示计划：四层 WBS 任务树、两个里程碑、FS/SS 依赖与资源分配',
+       (CURRENT_DATE - 60)::date, (CURRENT_DATE + 90)::date,
+       '{"workdays":[1,2,3,4,5],"holidays":[]}'::jsonb,
+       '{"wbsPrefix":"","tableTheme":{"headerBackground":"#F5F7FA"},"gantt":{"showCriticalPath":true}}'::jsonb,
+       1,
+       (SELECT id FROM users WHERE username = 'director1')
+FROM projects p
+WHERE p.name = '智慧园区平台'
+  AND NOT EXISTS (SELECT 1 FROM project_plans pp WHERE pp.project_id = p.id);
+
+-- 8.2 任务树（先建行，父级关系在 8.3 统一回填，保证可重复执行）
+INSERT INTO plan_tasks (plan_id, project_id, parent_id, wbs_code, depth, sort_order, name, task_type,
+                        start_date, end_date, duration_days, progress, priority, schedule_mode,
+                        is_collapsed, notes, cell_styles, custom_fields, created_by)
+SELECT pp.id, pp.project_id, NULL, v.wbs_code, v.depth, v.sort_order, v.name, v.task_type,
+       (CURRENT_DATE + v.start_offset)::date, (CURRENT_DATE + v.end_offset)::date,
+       v.duration_days, v.progress, v.priority, v.schedule_mode,
+       FALSE, v.notes, v.cell_styles::jsonb, '{}'::jsonb,
+       (SELECT id FROM users WHERE username = 'pm1')
+FROM (VALUES
+  -- 根：项目
+  ('1',       0, 1, '智慧园区平台建设',   'summary',  -60,  90, 150, 45, 'high',    'auto',   NULL, '{}'),
+  -- 第 1 层：阶段
+  ('1.1',     1, 1, '需求与设计',         'summary',  -60, -30,  30, 100, 'high',    'auto',   NULL, '{}'),
+  ('1.2',     1, 2, '开发实施',           'summary',  -30,  45,  75,  55, 'high',    'auto',   NULL, '{}'),
+  ('1.3',     1, 3, '测试与验收',         'summary',   40,  85,  45,   0, 'high',    'auto',   NULL, '{}'),
+  -- 第 2 层：任务
+  ('1.1.1',   2, 1, '需求调研',           'task',     -60, -45,  15, 100, 'normal',  'auto',   NULL, '{}'),
+  ('1.1.2',   2, 2, '概要设计',           'task',     -45, -30,  15, 100, 'high',    'auto',   NULL, '{}'),
+  ('1.2.1',   2, 1, '门禁模块开发',       'task',     -30,   5,  35,  70, 'highest', 'auto',   '支持人脸/刷卡/二维码三类设备；离线缓存优化待完成', '{"startDate":{"color":"#409EFF"}}'),
+  ('1.2.2',   2, 2, '能耗模块开发',       'task',     -10,  30,  40,  40, 'high',    'auto',   '采集频率 5 分钟；大屏图表待联调', '{}'),
+  ('1.2.3',   2, 3, '访客模块开发',       'task',       0,  40,  40,  30, 'normal',  'auto',   NULL, '{}'),
+  ('1.3.1',   2, 1, '集成测试',           'task',      40,  70,  30,   0, 'high',    'auto',   NULL, '{}'),
+  ('1.3.2',   2, 2, '上线验收',           'task',      70,  85,  15,   0, 'high',    'auto',   NULL, '{}'),
+  -- 第 3 层：子任务（形成 4 级 WBS）
+  ('1.1.1.1', 3, 1, '业务访谈与需求清单', 'task',     -58, -46,  12, 100, 'normal',  'manual', '访谈覆盖 5 个业务部门，形成 18 条需求（REQ-001~REQ-018）', '{"name":{"bold":true,"color":"#C00000","background":"#FFF2CC"},"progress":{"color":"#67C23A"}}'),
+  -- 根：里程碑（2 个）
+  ('2',       0, 2, '需求评审通过',       'milestone',-30, -30,   0, 100, 'highest', 'manual', '评审通过后冻结一期范围', '{}'),
+  ('3',       0, 3, '系统上线',           'milestone', 90,  90,   0,   0, 'highest', 'manual', '上线窗口：周末凌晨，回滚方案已准备', '{"name":{"bold":true,"color":"#FFFFFF","background":"#C0392B"}}')
+) AS v(wbs_code, depth, sort_order, name, task_type, start_offset, end_offset, duration_days,
+       progress, priority, schedule_mode, notes, cell_styles)
+JOIN projects p ON p.name = '智慧园区平台'
+JOIN project_plans pp ON pp.project_id = p.id AND pp.name = '智慧园区平台实施计划'
+WHERE NOT EXISTS (
+  SELECT 1 FROM plan_tasks t WHERE t.plan_id = pp.id AND t.name = v.name
+);
+
+-- 8.3 回填父子关系（幂等；按名称映射，仅在层级不一致时更新）
+UPDATE plan_tasks child
+SET parent_id = parent.id
+FROM (VALUES
+  ('需求与设计',         '智慧园区平台建设'),
+  ('开发实施',           '智慧园区平台建设'),
+  ('测试与验收',         '智慧园区平台建设'),
+  ('需求调研',           '需求与设计'),
+  ('概要设计',           '需求与设计'),
+  ('业务访谈与需求清单', '需求调研'),
+  ('门禁模块开发',       '开发实施'),
+  ('能耗模块开发',       '开发实施'),
+  ('访客模块开发',       '开发实施'),
+  ('集成测试',           '测试与验收'),
+  ('上线验收',           '测试与验收')
+) AS m(child_name, parent_name)
+JOIN projects p ON p.name = '智慧园区平台'
+JOIN project_plans pp ON pp.project_id = p.id AND pp.name = '智慧园区平台实施计划'
+JOIN plan_tasks parent ON parent.plan_id = pp.id AND parent.name = m.parent_name
+WHERE child.plan_id = pp.id
+  AND child.name = m.child_name
+  AND child.parent_id IS DISTINCT FROM parent.id;
+
+-- 8.4 前置/后置依赖（FS×2、SS×1，可重复执行）
+INSERT INTO plan_task_dependencies (plan_id, predecessor_id, successor_id, dep_type, lag_days)
+SELECT pp.id, pred.id, succ.id, v.dep_type, v.lag_days
+FROM (VALUES
+  ('需求评审通过',   '开发实施',     'FS', 0),
+  ('门禁模块开发',   '能耗模块开发', 'SS', 0),
+  ('集成测试',       '系统上线',     'FS', 0)
+) AS v(pred_name, succ_name, dep_type, lag_days)
+JOIN projects p ON p.name = '智慧园区平台'
+JOIN project_plans pp ON pp.project_id = p.id AND pp.name = '智慧园区平台实施计划'
+JOIN plan_tasks pred ON pred.plan_id = pp.id AND pred.name = v.pred_name
+JOIN plan_tasks succ ON succ.plan_id = pp.id AND succ.name = v.succ_name
+ON CONFLICT (predecessor_id, successor_id) DO NOTHING;
+
+-- 8.5 资源分配（仅分配给现有项目成员的演示账号）
+INSERT INTO plan_task_assignees (plan_id, task_id, user_id, allocation_pct, planned_hours, role)
+SELECT pp.id, t.id, u.id, v.allocation_pct, v.planned_hours, v.role
+FROM (VALUES
+  ('业务访谈与需求清单', 'leader1', 40,  40, '负责人'),
+  ('需求调研',           'member1', 30,  24, '参与人'),
+  ('概要设计',           'leader2', 50,  60, '负责人'),
+  ('门禁模块开发',       'member1', 80, 160, '负责人'),
+  ('能耗模块开发',       'member3',100, 200, '负责人'),
+  ('访客模块开发',       'member2', 60, 120, '负责人'),
+  ('集成测试',           'member2', 50,  80, '参与人'),
+  ('系统上线',           'pm1',     20,  16, '负责人')
+) AS v(task_name, username, allocation_pct, planned_hours, role)
+JOIN projects p ON p.name = '智慧园区平台'
+JOIN project_plans pp ON pp.project_id = p.id AND pp.name = '智慧园区平台实施计划'
+JOIN plan_tasks t ON t.plan_id = pp.id AND t.name = v.task_name
+JOIN users u ON u.username = v.username
+JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
+ON CONFLICT (task_id, user_id) DO NOTHING;
+
+-- 8.6 里程碑交付物
+INSERT INTO plan_task_deliverables (plan_id, task_id, name, description, sort_order)
+SELECT pp.id, t.id, v.name, v.description, v.sort_order
+FROM (VALUES
+  ('需求评审通过', '需求规格说明书', '含功能清单与验收标准', 1),
+  ('需求评审通过', '需求评审纪要',   '评审结论与待办事项',   2),
+  ('系统上线',     '上线检查单',     '发布前检查项与签字记录', 1),
+  ('系统上线',     '运维交接文档',   '部署拓扑、监控与应急预案', 2)
+) AS v(task_name, name, description, sort_order)
+JOIN projects p ON p.name = '智慧园区平台'
+JOIN project_plans pp ON pp.project_id = p.id AND pp.name = '智慧园区平台实施计划'
+JOIN plan_tasks t ON t.plan_id = pp.id AND t.name = v.task_name
+WHERE NOT EXISTS (
+  SELECT 1 FROM plan_task_deliverables d
+  WHERE d.plan_id = pp.id AND d.task_id = t.id AND d.name = v.name
+);

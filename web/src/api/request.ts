@@ -45,9 +45,14 @@ request.interceptors.response.use(
         window.location.href = loginPath;
       }
       ElMessage.error('登录已过期，请重新登录');
-    } else if (!(error.config as any)?.silent) {
-      const msg = error.response?.data?.message || error.message || '网络错误';
-      ElMessage.error(msg);
+    } else {
+      // 依赖成环由计划页用 WBS 路径弹窗提示，避免同时弹出 ID 路径的重复提示
+      const url = String(error.config?.url || '');
+      const cycle = error.response?.data?.data?.cycle;
+      if (!(error.config as any)?.silent && !(url.includes('/plan/dependencies') && Array.isArray(cycle))) {
+        const msg = error.response?.data?.message || error.message || '网络错误';
+        ElMessage.error(msg);
+      }
     }
     return Promise.reject(error);
   }

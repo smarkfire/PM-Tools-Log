@@ -13,6 +13,14 @@ export interface ChatMessage {
   content: string;
 }
 
+/** 模型 token 用量（接口未返回时为 null） */
+export interface AiUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  model?: string;
+}
+
 /** 提供商连接配置（由调用方通过 config.service 解析后传入） */
 export interface ProviderOverride {
   apiKey: string;
@@ -35,10 +43,10 @@ function getEnvConfig(provider: AiProvider): ProviderOverride {
 }
 
 /**
- * 调用 AI 对话接口（OpenAI 兼容格式）
+ * 调用 AI 对话接口（OpenAI 兼容格式），返回正文与 token 用量
  * @param override 数据库解析出的配置（用户/系统级）；未传时回退到 .env
  */
-export async function chat(
+async function chatRequest(
   provider: AiProvider,
   messages: ChatMessage[],
   options?: {
@@ -48,7 +56,7 @@ export async function chat(
     /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
     meta?: { userId?: number; feature: AiFeature };
   }
-): Promise<string> {
+): Promise<{ content: string; usage: AiUsage | null }> {
   const cfg = options?.override ?? getEnvConfig(provider);
   if (!cfg.apiKey) {
     throw new Error(
@@ -87,13 +95,30 @@ export async function chat(
     }
 
     const data = (await res.json()) as {
-      choices?: { message?: { content?: string } }[];
+      choices?: { message?: { content?: string }; finish_reason?: string }[];
       usage?: ChatUsage;
+      model?: string;
     };
     const content = data.choices?.[0]?.message?.content;
     if (!content) {
-      throw new Error('AI 返回内容为空');
+      const finishReason = data.choices?.[0]?.finish_reason;
+      throw new Error(
+        finishReason === 'length'
+          ? 'AI 输出被截断（达到 max_tokens 上限），请增大输出上限或减少任务数量后重试'
+          : 'AI 返回内容为空'
+      );
     }
+
+    const usage: AiUsage | null = data.usage
+      ? {
+          promptTokens: Number(data.usage.prompt_tokens) || 0,
+          completionTokens: Number(data.usage.completion_tokens) || 0,
+          totalTokens:
+            Number(data.usage.total_tokens) ||
+            (Number(data.usage.prompt_tokens) || 0) + (Number(data.usage.completion_tokens) || 0),
+          model: data.model || cfg.model,
+        }
+      : null;
 
     if (options?.meta) {
       await recordUsage({
@@ -108,7 +133,7 @@ export async function chat(
         status: 'success',
       });
     }
-    return content;
+    return { content, usage };
   } catch (err) {
     if (options?.meta) {
       await recordUsage({
@@ -125,6 +150,39 @@ export async function chat(
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * 调用 AI 对话接口（OpenAI 兼容格式）
+ * @param override 数据库解析出的配置（用户/系统级）；未传时回退到 .env
+ */
+export async function chat(
+  provider: AiProvider,
+  messages: ChatMessage[],
+  options?: {
+    temperature?: number;
+    maxTokens?: number;
+    override?: ProviderOverride;
+    /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
+    meta?: { userId?: number; feature: AiFeature };
+  }
+): Promise<string> {
+  return (await chatRequest(provider, messages, options)).content;
+}
+
+/** 与 chat 相同，但同时返回 token 用量（接口未返回 usage 时为 null） */
+export async function chatWithUsage(
+  provider: AiProvider,
+  messages: ChatMessage[],
+  options?: {
+    temperature?: number;
+    maxTokens?: number;
+    override?: ProviderOverride;
+    /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
+    meta?: { userId?: number; feature: AiFeature };
+  }
+): Promise<{ content: string; usage: AiUsage | null }> {
+  return chatRequest(provider, messages, options);
 }
 
 /**

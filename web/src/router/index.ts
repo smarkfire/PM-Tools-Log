@@ -18,6 +18,13 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '注册', public: true },
   },
   {
+    // 免登录只读分享：必须绕过登录守卫，且不进入主布局
+    path: '/share/plan/:token',
+    name: 'PlanShare',
+    component: () => import('../views/plans/SharePlan.vue'),
+    meta: { title: '项目计划分享', public: true },
+  },
+  {
     path: '/',
     component: () => import('../views/layout/MainLayout.vue'),
     redirect: '/dashboard',
@@ -75,6 +82,18 @@ const routes: RouteRecordRaw[] = [
         name: 'ProjectDetail',
         component: () => import('../views/projects/ProjectDetail.vue'),
         meta: { title: '项目详情' },
+      },
+      {
+        path: 'plans',
+        name: 'Plans',
+        component: () => import('../views/plans/PlanList.vue'),
+        meta: { title: '项目计划' },
+      },
+      {
+        path: 'plans/:projectId',
+        name: 'PlanEditor',
+        component: () => import('../views/plans/PlanEditor.vue'),
+        meta: { title: '计划编辑' },
       },
       {
         path: 'reports',

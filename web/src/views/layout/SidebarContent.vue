@@ -58,6 +58,11 @@
         <template #title>项目管理</template>
       </el-menu-item>
 
+      <el-menu-item v-if="menus.plans !== false" index="/plans">
+        <el-icon><Calendar /></el-icon>
+        <template #title>项目计划</template>
+      </el-menu-item>
+
       <div v-if="!collapsed" class="menu-group-title">协同</div>
       <el-menu-item v-if="menus.reports" index="/reports">
         <el-icon><DataAnalysis /></el-icon>

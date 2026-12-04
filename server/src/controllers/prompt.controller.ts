@@ -8,9 +8,23 @@ import { success, fail } from '../utils/response';
 import { setConfig } from '../services/config.service';
 
 /** 普通用户可自建提示词的类型 */
-const USER_PROMPT_TYPES = ['log_optimize', 'report', 'chat'];
+const USER_PROMPT_TYPES = [
+  'log_optimize',
+  'report',
+  'chat',
+  'plan_generate',
+  'plan_review',
+];
 /** 系统默认提示词类型（log_review 仅系统项；log_template 仅用于填报页气泡展示） */
-const SYSTEM_PROMPT_TYPES = ['log_optimize', 'log_review', 'report', 'chat', 'log_template'];
+const SYSTEM_PROMPT_TYPES = [
+  'log_optimize',
+  'log_review',
+  'report',
+  'chat',
+  'log_template',
+  'plan_generate',
+  'plan_review',
+];
 /** 管理员手工定制标记前缀（与 initDb 保持一致，存在时不再被种子覆盖） */
 const PROMPT_CUSTOMIZED_KEY_PREFIX = 'sp_customized_';
 
@@ -124,7 +138,7 @@ export async function deletePrompt(req: Request, res: Response) {
     res.status(404).json(fail('提示词不存在'));
     return;
   }
-  await queryOne('DELETE FROM user_prompts WHERE id = $1', [promptId, userId]);
+  await queryOne('DELETE FROM user_prompts WHERE id = $1 AND user_id = $2', [promptId, userId]);
   res.json(success(null, '提示词已删除'));
 }
 
