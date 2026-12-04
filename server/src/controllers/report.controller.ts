@@ -402,6 +402,7 @@ export async function generateReport(req: Request, res: Response) {
       { role: 'user', content: userMessage },
     ],
     { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      reasoningEffort: 'none',
       meta: { userId: currentUserId, feature: 'report' } }
   );
 
