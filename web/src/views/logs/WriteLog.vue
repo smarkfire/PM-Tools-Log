@@ -113,6 +113,31 @@
                   </el-select>
                 </el-form-item>
               </el-col>
+              <el-col v-if="form.projectId && groupSelection.length" :xs="24">
+                <el-form-item label="各小组投入工时">
+                  <div class="group-hours">
+                    <div v-for="gid in groupSelection" :key="gid" class="group-hours-item">
+                      <span class="group-hours-name">
+                        {{ projectGroups.find((g) => g.id === gid)?.name || '小组' }}
+                      </span>
+                      <el-input-number
+                        v-model="groupHoursMap[gid]"
+                        :min="0"
+                        :max="24"
+                        :step="0.5"
+                        :precision="1"
+                        size="small"
+                        controls-position="right"
+                        style="width: 110px"
+                      />
+                      <span class="group-hours-unit">h</span>
+                    </div>
+                    <span class="group-hours-sum" :class="{ exceeded: groupHoursExceeded }">
+                      合计 {{ groupHoursSum }}h / 总工时 {{ form.hours ?? 0 }}h
+                    </span>
+                  </div>
+                </el-form-item>
+              </el-col>
             </el-row>
 
             <el-form-item>
@@ -246,14 +271,41 @@
 
     <!-- 保存前质量检查结果 -->
     <el-dialog v-model="reviewVisible" title="保存前质量检查" width="min(92vw, 520px)" top="8vh" :close-on-click-modal="false">
-      <div v-if="!reviewResult" class="review-loading">
+      <!-- 失败：内嵌错误态，给出中文原因与后续操作 -->
+      <div v-if="reviewError" class="review-error">
+        <el-alert type="error" :closable="false" show-icon title="质量检查未能完成" />
+        <div class="review-error-reason">失败原因：{{ reviewError }}</div>
+        <div class="review-error-hint">
+          可以点击“重试检查”重新质检，或跳过质检直接保存（保存后无质量得分）。
+        </div>
+      </div>
+      <div v-else-if="!reviewResult" class="review-loading">
         <el-icon class="review-spin"><Loading /></el-icon>
         <div class="review-loading-text">
-          <div class="review-loading-title">AI 正在质检日志…</div>
+          <div class="review-loading-title">正在检查日志质量…</div>
           <div class="review-loading-step">{{ reviewStep }}</div>
+          <div class="review-loading-elapsed">
+            已用时 {{ reviewElapsed }} 秒，通常需要 10–30 秒，请勿关闭页面
+          </div>
         </div>
       </div>
       <template v-else>
+        <el-alert
+          v-if="reviewResult.score != null && reviewResult.score >= 80"
+          type="success"
+          :closable="false"
+          show-icon
+          title="质量检查通过，可以保存"
+          style="margin-bottom: 12px"
+        />
+        <el-alert
+          v-else
+          type="warning"
+          :closable="false"
+          show-icon
+          title="质量检查发现问题，建议按下方建议修改后再保存"
+          style="margin-bottom: 12px"
+        />
         <div class="review-score-row">
           <span class="review-score" :class="scoreClass(reviewResult.score)">
             {{ reviewResult.score != null ? reviewResult.score + ' 分' : '未评分' }}
@@ -283,14 +335,22 @@
             点「返回修改」将按勾选的建议由 AI 自动修改优化稿（其余内容保持原样）；全部取消勾选则仅关闭弹窗、手动修改。
           </div>
         </template>
+        <div class="review-meta">本次检查用时 {{ reviewDuration }} 秒</div>
       </template>
       <template #footer>
-        <el-button :loading="applying" @click="cancelReview">
-          {{ applying ? 'AI 修改中…' : '返回修改' }}
-        </el-button>
-        <el-button type="success" :loading="saving" :disabled="!reviewResult" @click="doSave">
-          确认保存
-        </el-button>
+        <template v-if="reviewError">
+          <el-button :disabled="reviewing" @click="reviewVisible = false">返回修改</el-button>
+          <el-button :loading="reviewing" @click="startReview">重试检查</el-button>
+          <el-button type="warning" :loading="saving" @click="doSave">跳过质检直接保存</el-button>
+        </template>
+        <template v-else>
+          <el-button :loading="applying" @click="cancelReview">
+            {{ applying ? 'AI 修改中…' : '返回修改' }}
+          </el-button>
+          <el-button type="success" :loading="saving" :disabled="!reviewResult" @click="doSave">
+            确认保存
+          </el-button>
+        </template>
       </template>
     </el-dialog>
   </div>
@@ -303,6 +363,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { logApi, projectApi, promptApi, chatApi } from '../../api';
 import { useUserStore } from '../../stores/user';
 import { currentWeekMonday, formatDate } from '../../utils/date';
+import { describeAiError } from '../../utils/aiError';
 import { DEFAULT_LOG_TEMPLATE, loadLogTemplate } from '../../utils/logTemplate';
 import MdPreview from '../../components/MdPreview.vue';
 import type { Project, UserPrompt } from '../../types';
@@ -356,6 +417,7 @@ const reviewVisible = ref(false);
 const reviewResult = ref<{ score: number | null; summary: string; suggestions: string[] } | null>(
   null
 );
+const reviewError = ref('');
 /** 勾选的修改建议（下标），默认全选 */
 const selectedSuggestions = ref<number[]>([]);
 /** 按建议 AI 修改中 */
@@ -379,22 +441,33 @@ const REVIEW_STEPS = [
   '正在计算质量得分…',
 ];
 const reviewStep = ref(REVIEW_STEPS[0]);
+const reviewElapsed = ref(0);
+const reviewDuration = ref(0);
 let reviewStepTimer: number | undefined;
+let reviewElapsedTimer: number | undefined;
 
 function startReviewSteps() {
   stopReviewSteps();
   let i = 0;
   reviewStep.value = REVIEW_STEPS[0];
+  reviewElapsed.value = 0;
   reviewStepTimer = window.setInterval(() => {
     i = Math.min(i + 1, REVIEW_STEPS.length - 1);
     reviewStep.value = REVIEW_STEPS[i];
   }, 2600);
+  reviewElapsedTimer = window.setInterval(() => {
+    reviewElapsed.value += 1;
+  }, 1000);
 }
 
 function stopReviewSteps() {
   if (reviewStepTimer) {
     clearInterval(reviewStepTimer);
     reviewStepTimer = undefined;
+  }
+  if (reviewElapsedTimer) {
+    clearInterval(reviewElapsedTimer);
+    reviewElapsedTimer = undefined;
   }
 }
 
@@ -458,6 +531,99 @@ watch(
   }
 );
 
+// ===== 小组工时均摊（本地保留）：勾选小组后按总工时均摊预填，可手动微调 =====
+const groupHoursMap = reactive<Record<number, number | undefined>>({});
+
+// 新增勾选小组时按总工时均摊预填（已有的不覆盖，可手动修改）
+watch(groupSelection, (ids) => {
+  // 清理已取消勾选的小组
+  Object.keys(groupHoursMap).forEach((k) => {
+    if (!ids.includes(Number(k))) delete groupHoursMap[Number(k)];
+  });
+  const n = ids.length;
+  if (!n) return;
+  const even = form.hours != null ? Math.round((form.hours / n) * 10) / 10 : undefined;
+  ids.forEach((id) => {
+    if (groupHoursMap[id] == null) groupHoursMap[id] = even;
+  });
+});
+
+// 各小组工时之和（未填写的按总工时均摊估算，与保存逻辑一致）
+const groupHoursSum = computed(() => {
+  const n = groupSelection.value.length;
+  if (!n) return 0;
+  const even = form.hours != null ? Math.round((form.hours / n) * 10) / 10 : 0;
+  const sum = groupSelection.value.reduce(
+    (s, gid) => s + (groupHoursMap[gid] != null ? (groupHoursMap[gid] as number) : even),
+    0
+  );
+  return Math.round(sum * 10) / 10;
+});
+
+// 校验：各小组工时之和不能大于当天总工时
+const groupHoursExceeded = computed(
+  () => groupSelection.value.length > 0 && groupHoursSum.value > (form.hours ?? 0)
+);
+
+// ===== 未保存草稿自动暂存（localStorage，仅新建模式；切走页面再回来不丢内容） =====
+const DRAFT_KEY = 'matelog_writelog_draft';
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
+
+function saveDraft() {
+  if (isEdit.value) return;
+  // 只暂存有实际内容的草稿（保存成功清空内容后不会再残留空草稿）
+  if (!form.content?.trim()) {
+    localStorage.removeItem(DRAFT_KEY);
+    return;
+  }
+  localStorage.setItem(
+    DRAFT_KEY,
+    JSON.stringify({
+      logDate: form.logDate,
+      projectId: form.projectId,
+      hours: form.hours,
+      content: form.content,
+      groups: groupSelection.value,
+      groupHours: { ...groupHoursMap },
+      savedAt: Date.now(),
+    })
+  );
+}
+
+watch(
+  [() => form.logDate, () => form.projectId, () => form.hours, () => form.content, groupSelection, groupHoursMap],
+  () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraft, 500);
+  },
+  { deep: true }
+);
+
+function restoreDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (!d?.content?.trim()) return;
+    if (d.logDate) form.logDate = d.logDate;
+    if (d.projectId) form.projectId = d.projectId;
+    if (d.hours != null) form.hours = d.hours;
+    if (d.content) form.content = d.content;
+    if (Array.isArray(d.groups) && d.groups.length) {
+      // nextTick：等 projectId 变化的 watcher（清空小组选择）先执行完毕
+      nextTick(() => {
+        groupSelection.value = d.groups;
+        Object.keys(d.groupHours || {}).forEach((k) => {
+          groupHoursMap[Number(k)] = d.groupHours[k];
+        });
+      });
+    }
+    ElMessage.info('已恢复上次未保存的草稿');
+  } catch {
+    localStorage.removeItem(DRAFT_KEY);
+  }
+}
+
 onMounted(async () => {
   const [projectRes, promptRes, providerRes] = await Promise.all([
     projectApi.list(),
@@ -490,14 +656,20 @@ onMounted(async () => {
       form.content = existing.content;
       form.aiProvider = existing.ai_provider || '';
       optimizedContent.value = existing.optimized_content || '';
-      // 回填已标记的小组（工时不再按组分配）
+      // 回填已标记的小组及其工时（本地保留按组工时）
       // nextTick：等 projectId 变化的 watcher（清空小组选择）先执行完毕
       if (existing.group_marks?.length) {
         nextTick(() => {
           groupSelection.value = existing.group_marks!.map((m) => m.groupId);
+          existing.group_marks!.forEach((m) => {
+            if (m.hours != null) groupHoursMap[m.groupId] = Number(m.hours);
+          });
         });
       }
     }
+  } else {
+    // 新建模式：恢复上次未保存的草稿（如有）
+    restoreDraft();
   }
 });
 
@@ -556,6 +728,11 @@ async function handleSave() {
     ElMessage.warning('请选择日志日期');
     return;
   }
+  // 小组工时之和不得超过当天总工时
+  if (groupHoursExceeded.value) {
+    ElMessage.warning(`各小组工时合计 ${groupHoursSum.value}h 已超过总工时 ${form.hours ?? 0}h，请调整后再保存`);
+    return;
+  }
   // 未使用 AI 优化时提醒用户确认（防遗忘；不想用 AI 的用户可选择直接保存）
   if (!optimizedContent.value?.trim()) {
     let action = 'close';
@@ -588,8 +765,16 @@ async function handleSave() {
     }
   }
   // 开始质检：弹窗内展示进度，完成后由用户确认保存或返回修改
-  reviewing.value = true;
+  await startReview();
+}
+
+/** 执行（或重试）质检：加载中展示进度与耗时，失败时在弹窗内给出中文原因 */
+async function startReview() {
+  if (reviewing.value) return;
+  reviewError.value = '';
   reviewResult.value = null;
+  reviewDuration.value = 0;
+  reviewing.value = true;
   reviewVisible.value = true;
   startReviewSteps();
   try {
@@ -598,25 +783,15 @@ async function handleSave() {
       content: optimizedContent.value?.trim() || form.content,
       provider: aiProvider.value,
     });
+    reviewDuration.value = Math.max(1, reviewElapsed.value);
     reviewResult.value = res.data;
     // 建议默认全选，用户可取消部分勾选
     selectedSuggestions.value = (res.data.suggestions || []).map((_, i) => i);
+  } catch (e) {
+    reviewError.value = describeAiError(e);
+  } finally {
     stopReviewSteps();
-  } catch {
-    stopReviewSteps();
-    // 质检失败：关闭弹窗，由用户选择是否跳过直接保存
-    reviewVisible.value = false;
     reviewing.value = false;
-    try {
-      await ElMessageBox.confirm('AI 质检服务暂时不可用，是否跳过质检直接保存？', '质检失败', {
-        type: 'warning',
-        confirmButtonText: '直接保存',
-        cancelButtonText: '取消',
-      });
-    } catch {
-      return;
-    }
-    await doSave(); // 跳过质检，无分数直接保存
   }
 }
 
@@ -631,14 +806,23 @@ async function doSave() {
       optimizedContent: optimizedContent.value || undefined,
       aiProvider: form.aiProvider || undefined,
       hours: form.hours,
-      groups: groupSelection.value.map((gid) => ({
-        groupId: gid,
-        hours: null,
-      })),
+      groups: groupSelection.value.map((gid, i) => {
+        const n = groupSelection.value.length;
+        // 小组工时均摊：未手动填写时按总工时均摊，最后一组吃掉四舍五入误差
+        const even = form.hours != null ? Math.round((form.hours / n) * 10) / 10 : null;
+        const h =
+          groupHoursMap[gid] != null
+            ? (groupHoursMap[gid] as number)
+            : i === n - 1 && even != null
+              ? Math.round((form.hours - even * (n - 1)) * 10) / 10
+              : even;
+        return { groupId: gid, hours: h };
+      }),
       aiScore: reviewResult.value?.score ?? undefined,
     });
     reviewVisible.value = false;
     ElMessage.success('日志保存成功');
+    localStorage.removeItem(DRAFT_KEY);
     if (isEdit.value) {
       // 编辑模式：保存后返回日志列表
       router.push('/logs');
@@ -653,6 +837,40 @@ async function doSave() {
 </script>
 
 <style scoped>
+/* 各小组投入工时（均摊后可微调） */
+.group-hours {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+}
+
+.group-hours-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group-hours-name {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.group-hours-unit {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.group-hours-sum {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.group-hours-sum.exceeded {
+  color: var(--el-color-danger);
+  font-weight: 600;
+}
+
 /* 卡片标题装饰条（与项目详情等页面风格统一） */
 .card-title {
   position: relative;
@@ -779,6 +997,37 @@ async function doSave() {
   font-size: 13px;
   color: var(--text-secondary);
   animation: step-fade 0.5s ease;
+}
+
+.review-loading-elapsed {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-placeholder);
+}
+
+.review-error {
+  min-height: 110px;
+  padding: 4px 0 0;
+}
+
+.review-error-reason {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+
+.review-error-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.review-meta {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-placeholder);
 }
 
 @keyframes step-fade {

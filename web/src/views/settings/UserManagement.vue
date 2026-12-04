@@ -18,6 +18,7 @@
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
         <el-button type="primary" @click="loadUsers">查询</el-button>
+        <el-button type="success" @click="openCreateDialog">新增用户</el-button>
       </div>
     </el-card>
 
@@ -92,13 +93,57 @@
         </div>
       </div>
     </el-card>
+
+    <!-- 新增用户弹窗 -->
+    <el-dialog v-model="createVisible" title="新增用户" width="460px" :close-on-click-modal="false">
+      <el-form label-width="90px">
+        <el-form-item label="用户名" required>
+          <el-input v-model="createForm.username" placeholder="工号，如 e0075451" maxlength="32" />
+        </el-form-item>
+        <el-form-item label="姓名" required>
+          <el-input v-model="createForm.displayName" placeholder="真实姓名" maxlength="32" />
+        </el-form-item>
+        <el-form-item label="初始密码" required>
+          <el-input v-model="createForm.password" show-password placeholder="至少12位，含大小写/数字/符号">
+            <template #append>
+              <el-button @click="genPassword">按规则生成</el-button>
+            </template>
+          </el-input>
+        </el-form-item>
+        <el-form-item label="全局角色">
+          <el-select v-model="createForm.role" style="width: 100%">
+            <el-option label="成员" value="member" />
+            <el-option label="项目总监" value="director" />
+            <el-option label="系统管理员" value="admin" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="加入项目">
+          <el-select v-model="createForm.projectId" clearable placeholder="可选，暂不加入" style="width: 100%">
+            <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="createForm.projectId" label="项目角色">
+          <el-select v-model="createForm.projectRole" style="width: 100%">
+            <el-option label="成员" value="member" />
+            <el-option label="小组长" value="leader" />
+            <el-option label="项目经理" value="manager" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-alert type="info" :closable="false" show-icon
+        title="请把用户名和初始密码线下告知本人，并提醒首次登录后到「个人设置」修改密码。" />
+      <template #footer>
+        <el-button @click="createVisible = false">取消</el-button>
+        <el-button type="primary" :loading="creating" @click="handleCreate">开通</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { userApi } from '../../api';
+import { userApi, projectApi } from '../../api';
 import { useUserStore } from '../../stores/user';
 import { useAppStore } from '../../stores/app';
 
@@ -138,6 +183,68 @@ async function handleRoleChange(user: any, newRole: string) {
   await userApi.updateRole(user.id, newRole);
   ElMessage.success('角色已更新');
   loadUsers();
+}
+
+// ===== 新增用户 =====
+const createVisible = ref(false);
+const creating = ref(false);
+const projects = ref<any[]>([]);
+const createForm = reactive({
+  username: '',
+  displayName: '',
+  password: '',
+  role: 'member',
+  projectId: undefined as number | undefined,
+  projectRole: 'member',
+});
+
+async function openCreateDialog() {
+  createForm.username = '';
+  createForm.displayName = '';
+  createForm.password = '';
+  createForm.role = 'member';
+  createForm.projectId = undefined;
+  createForm.projectRole = 'member';
+  createVisible.value = true;
+  if (!projects.value.length) {
+    try {
+      const res = await projectApi.list();
+      projects.value = res.data || [];
+    } catch { /* 项目列表加载失败不阻断开户 */ }
+  }
+}
+
+/** 按部门约定规则生成初始密码：PmAgent + 用户名后四位 + 135!#% */
+function genPassword() {
+  const suffix = createForm.username.trim().slice(-4);
+  if (suffix.length < 4) {
+    ElMessage.warning('请先填写用户名（至少4位）');
+    return;
+  }
+  createForm.password = `PmAgent${suffix}135!#%`;
+}
+
+async function handleCreate() {
+  if (!createForm.username.trim() || !createForm.displayName.trim() || !createForm.password) {
+    ElMessage.warning('请填写用户名、姓名和初始密码');
+    return;
+  }
+  creating.value = true;
+  try {
+    await userApi.create({
+      username: createForm.username.trim(),
+      displayName: createForm.displayName.trim(),
+      password: createForm.password,
+      role: createForm.role,
+      projectId: createForm.projectId,
+      projectRole: createForm.projectId ? createForm.projectRole : undefined,
+    });
+    ElMessage.success(`账号「${createForm.displayName.trim()}」已开通`);
+    createVisible.value = false;
+    loadUsers();
+  } finally {
+    creating.value = false;
+  }
 }
 
 onMounted(loadUsers);

@@ -156,7 +156,7 @@ export interface ChatMessage {
 export interface Report {
   id: number;
   type: 'weekly' | 'monthly';
-  scope: 'personal' | 'project';
+  scope: 'personal' | 'project' | 'group';
   user_id: number;
   target_user_id: number | null;
   project_id: number | null;

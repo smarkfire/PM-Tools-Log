@@ -1,8 +1,10 @@
 /**
  * AI 服务 - 支持通义千问（DashScope）与 DeepSeek，均使用 OpenAI 兼容接口
  * Key 优先级：用户自己的 Key > 系统配置（数据库）> .env 环境变量
+ * 传入 options.meta 时自动记录用量（token 消耗 + 耗时）到 ai_usage_logs
  */
 import { env } from '../config/env';
+import { recordUsage, AiFeature } from './usage.service';
 
 export type AiProvider = 'qwen' | 'deepseek';
 
@@ -26,6 +28,13 @@ export interface ProviderOverride {
   model: string;
 }
 
+/** OpenAI 兼容接口返回的 usage 字段（网关不透传时为 undefined） */
+interface ChatUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+}
+
 function getEnvConfig(provider: AiProvider): ProviderOverride {
   if (provider === 'qwen') {
     return { apiKey: env.ai.qwen.apiKey, baseUrl: env.ai.qwen.baseUrl, model: env.ai.qwen.model };
@@ -44,6 +53,8 @@ async function chatRequest(
     temperature?: number;
     maxTokens?: number;
     override?: ProviderOverride;
+    /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
+    meta?: { userId?: number; feature: AiFeature };
   }
 ): Promise<{ content: string; usage: AiUsage | null }> {
   const cfg = options?.override ?? getEnvConfig(provider);
@@ -65,6 +76,7 @@ async function chatRequest(
   const controller = new AbortController();
   // 超时可配置（Serverless 平台如 Vercel 需小于函数 maxDuration）
   const timeout = setTimeout(() => controller.abort(), env.ai.timeoutMs);
+  const startedAt = Date.now();
 
   try {
     const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
@@ -84,11 +96,7 @@ async function chatRequest(
 
     const data = (await res.json()) as {
       choices?: { message?: { content?: string }; finish_reason?: string }[];
-      usage?: {
-        prompt_tokens?: number;
-        completion_tokens?: number;
-        total_tokens?: number;
-      };
+      usage?: ChatUsage;
       model?: string;
     };
     const content = data.choices?.[0]?.message?.content;
@@ -100,6 +108,7 @@ async function chatRequest(
           : 'AI 返回内容为空'
       );
     }
+
     const usage: AiUsage | null = data.usage
       ? {
           promptTokens: Number(data.usage.prompt_tokens) || 0,
@@ -110,7 +119,34 @@ async function chatRequest(
           model: data.model || cfg.model,
         }
       : null;
+
+    if (options?.meta) {
+      await recordUsage({
+        userId: options.meta.userId,
+        feature: options.meta.feature,
+        provider,
+        model: cfg.model,
+        promptTokens: data.usage?.prompt_tokens ?? null,
+        completionTokens: data.usage?.completion_tokens ?? null,
+        totalTokens: data.usage?.total_tokens ?? null,
+        durationMs: Date.now() - startedAt,
+        status: 'success',
+      });
+    }
     return { content, usage };
+  } catch (err) {
+    if (options?.meta) {
+      await recordUsage({
+        userId: options.meta.userId,
+        feature: options.meta.feature,
+        provider,
+        model: cfg.model,
+        durationMs: Date.now() - startedAt,
+        status: 'failed',
+        error: (err as Error).message,
+      });
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }
@@ -127,6 +163,8 @@ export async function chat(
     temperature?: number;
     maxTokens?: number;
     override?: ProviderOverride;
+    /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
+    meta?: { userId?: number; feature: AiFeature };
   }
 ): Promise<string> {
   return (await chatRequest(provider, messages, options)).content;
@@ -140,6 +178,8 @@ export async function chatWithUsage(
     temperature?: number;
     maxTokens?: number;
     override?: ProviderOverride;
+    /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
+    meta?: { userId?: number; feature: AiFeature };
   }
 ): Promise<{ content: string; usage: AiUsage | null }> {
   return chatRequest(provider, messages, options);
@@ -149,6 +189,7 @@ export async function chatWithUsage(
  * 调用 AI 对话接口（流式）：逐段产出结构化增量（OpenAI 兼容 SSE）
  * - type 'reasoning'：模型思考过程增量（delta.reasoning_content，模型支持时才有）
  * - type 'content'：正文内容增量
+ * 传入 options.meta 时，流正常结束后记录一次用量（部分网关不透传 usage，token 记空、耗时照记）
  */
 export async function* chatStream(
   provider: AiProvider,
@@ -157,6 +198,8 @@ export async function* chatStream(
     temperature?: number;
     maxTokens?: number;
     override?: ProviderOverride;
+    /** 传入后自动记录用量（token 消耗 + 耗时）到 ai_usage_logs */
+    meta?: { userId?: number; feature: AiFeature };
   }
 ): AsyncGenerator<{ type: 'reasoning' | 'content'; text: string }> {
   const cfg = options?.override ?? getEnvConfig(provider);
@@ -178,6 +221,10 @@ export async function* chatStream(
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), env.ai.timeoutMs);
+  const startedAt = Date.now();
+  const usage: ChatUsage = {};
+  let completed = false;
+  let failure: Error | undefined;
 
   try {
     const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
@@ -214,6 +261,8 @@ export async function* chatStream(
         if (!payload || payload === '[DONE]') continue;
         try {
           const obj = JSON.parse(payload);
+          // 流式响应末尾可能带 usage（部分网关不返回）
+          if (obj.usage) Object.assign(usage, obj.usage as ChatUsage);
           const delta = obj.choices?.[0]?.delta;
           const reasoning = delta?.reasoning_content;
           const content = delta?.content;
@@ -224,7 +273,25 @@ export async function* chatStream(
         }
       }
     }
+    completed = true;
+  } catch (err) {
+    failure = err as Error;
+    throw err;
   } finally {
     clearTimeout(timeout);
+    if (options?.meta && (completed || failure)) {
+      await recordUsage({
+        userId: options.meta.userId,
+        feature: options.meta.feature,
+        provider,
+        model: cfg.model,
+        promptTokens: usage.prompt_tokens ?? null,
+        completionTokens: usage.completion_tokens ?? null,
+        totalTokens: usage.total_tokens ?? null,
+        durationMs: Date.now() - startedAt,
+        status: failure ? 'failed' : 'success',
+        error: failure?.message,
+      });
+    }
   }
 }
