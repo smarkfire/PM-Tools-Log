@@ -15,6 +15,7 @@
  * - user_ai_config    用户 AI 配置表（用户自己的 API Key）
  * - ai_conversations  AI对话表
  * - ai_messages       AI消息表
+ * - ai_usage_logs     AI 用量统计表（token 消耗与响应耗时）
  * - reports           报告表
  */
 import { query, pool } from '../config/db';
@@ -158,7 +159,7 @@ CREATE TABLE IF NOT EXISTS ai_messages (
 CREATE TABLE IF NOT EXISTS reports (
   id             SERIAL PRIMARY KEY,
   type           VARCHAR(20)  NOT NULL,             -- weekly / monthly
-  scope          VARCHAR(20)  NOT NULL,             -- personal / project
+  scope          VARCHAR(20)  NOT NULL,             -- personal / project / group
   user_id        INTEGER     NOT NULL REFERENCES users(id),
   target_user_id INTEGER     REFERENCES users(id),
   project_id     INTEGER     REFERENCES projects(id),
@@ -185,6 +186,22 @@ CREATE TABLE IF NOT EXISTS user_ai_config (
   deepseek_api_key   VARCHAR(200),
   preferred_provider VARCHAR(20) DEFAULT 'qwen',
   updated_at         TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+-- AI 用量统计表（每次大模型调用记录 token 消耗与耗时；网关不透传 usage 时 token 列为 NULL）
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+  id                SERIAL PRIMARY KEY,
+  user_id           INTEGER     REFERENCES users(id) ON DELETE SET NULL,
+  feature           VARCHAR(20) NOT NULL,           -- log_optimize / report / chat
+  provider          VARCHAR(20) NOT NULL,           -- qwen / deepseek
+  model             VARCHAR(100),
+  prompt_tokens     INTEGER,
+  completion_tokens INTEGER,
+  total_tokens      INTEGER,
+  duration_ms       INTEGER,                        -- 后端实测：发起请求到拿到响应
+  status            VARCHAR(10) NOT NULL DEFAULT 'success', -- success / failed
+  error             VARCHAR(300),                   -- 失败时的错误摘要
+  created_at        TIMESTAMP   NOT NULL DEFAULT NOW()
 );
 
 -- 修改审批表（日志/报告超过本周后修改需上级审批）
@@ -249,6 +266,8 @@ CREATE INDEX IF NOT EXISTS idx_reports_project    ON reports(project_id);
 CREATE INDEX IF NOT EXISTS idx_edit_approvals_user ON edit_approvals(user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
 CREATE INDEX IF NOT EXISTS idx_feedback_user      ON feedback(user_id);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_created   ON ai_usage_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_user      ON ai_usage_logs(user_id);
 `;
 
 /** 系统默认提示词种子数据（用户未自定义提示词时使用） */
@@ -263,46 +282,46 @@ const SYSTEM_PROMPT_SEEDS: { type: string; name: string; content: string }[] = [
 ## 项目名称：{项目名称}
 - 投入时长：X小时
 ### 小组名称：{小组名称}
-- 需求工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写"不涉及"；多条时本行写"需求工作："，下一行起逐条编号}
+- 需求工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写“不涉及”；多条时本行写“需求工作：”，下一行起逐条编号}
   1. {多条时第1条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
   2. {多条时第2条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
-- 设计工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写"不涉及"；多条时本行写"设计工作："，下一行起逐条编号}
+- 设计工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写“不涉及”；多条时本行写“设计工作：”，下一行起逐条编号}
   1. {多条时第1条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
   2. {多条时第2条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
-- 开发测试工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写"不涉及"；多条时本行写"开发测试工作："，下一行起逐条编号}
+- 开发测试工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写“不涉及”；多条时本行写“开发测试工作：”，下一行起逐条编号}
   1. {多条时第1条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
   2. {多条时第2条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
-- 用户验证工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写"不涉及"；多条时本行写"用户验证工作："，下一行起逐条编号}
+- 用户验证工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写“不涉及”；多条时本行写“用户验证工作：”，下一行起逐条编号}
   1. {多条时第1条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
   2. {多条时第2条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
-- 数据接入和治理工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写"不涉及"；多条时本行写"数据接入和治理工作："，下一行起逐条编号}
+- 数据接入和治理工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写“不涉及”；多条时本行写“数据工程工作：”，下一行起逐条编号}
   1. {多条时第1条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
   2. {多条时第2条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
-- 配套改造：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写"不涉及"；多条时本行写"配套改造："，下一行起逐条编号}
+- 配套改造：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写“不涉及”；多条时本行写“配套改造：”，下一行起逐条编号}
   1. {多条时第1条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
   2. {多条时第2条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
-- 其他工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写"不涉及"；多条时本行写"其他工作："，下一行起逐条编号}
+- 其他工作：{单条时写：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）；无则写“不涉及”；多条时本行写“其他工作：”，下一行起逐条编号}
   1. {多条时第1条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
   2. {多条时第2条：具体对象 + 具体动作 + 成果/数据（含进展状态，仅日志明确时写入）}
 
-（同一天涉及多个小组时，必须重复"### 小组名称：{小组名称}"段；每个三级标题下只能有1个小组名称，严禁写成"小组A、小组B"或多个小组名称并列；无小组信息则不写三级标题，直接按上述七类固定顺序列出事项）
+（同一天涉及多个小组时，必须重复“### 小组名称：{小组名称}”段；每个三级标题下只能有1个小组名称，严禁写成“小组A、小组B”或多个小组名称并列；无小组信息则不写三级标题，直接按上述七类固定顺序列出事项）
 
 ## 明日计划
 - {后续工作安排}
 
 ## 问题与风险
-- {卡点或需要的协助，如实写"无"也可以}
+- {卡点或需要的协助，如实写“无”也可以}
 
 【优化要求】
-1. 用户上下文中的姓名、日期、项目名称、小组名称、投入时长直接采用，不得虚构；上下文缺失的字段写"（待补充）"，不要编造。
-2. 每条事项按公式"具体对象 + 具体动作 + 成果/数据"整理：对象融进句子（模块/页面/接口/文档/Bug号），成果/数据尽量量化；进展状态不单独强制提取，只有日志原文明确写了状态词（如"完成""进行中80%""受阻""已提交""已上线""待评审"）时才写入，并放在成果/数据中；日志未写状态时不得推断、不得补写"进行中""基本完成"等模糊状态；一条一件事；写结果不写过程（排查类写根因结论）。
-3. "小组名称"只能有1个，不能多个小组用顿号分开。若同一天涉及多个小组，严格按"同一天涉及多个小组时，重复'### 小组名称：{小组名称}'段"编写；无小组信息则不写三级标题，直接列出事项。
-4. 每个小组下必须且只能按"需求工作、设计工作、开发测试工作、用户验证工作、数据接入和治理工作、配套改造、其他工作"七类固定顺序输出，七类一项不能少，类别名称不得改写、合并或新增。
-5. 每类工作无相关内容时，必须写"{类别}：不涉及"，不得省略该类别，不得编造内容。
-6. 每类工作只有一条时，直接写"{类别}：{内容}"；有多条时，在"{类别}："下逐条输出，每条前加阿拉伯数字编号，格式为"1. ""2. ""3. "，不得把多条合并成一条；单条时不得输出编号。
-7. 同一类别下每条事项仍须保留"具体对象 + 具体动作 + 成果/数据"，状态仅在原文明确时保留；无法归入前六类的内容归入"其他工作"。
-8. 差表述对照："处理了一些需求"→"需求工作：完成用户管理页权限校验需求梳理，输出需求清单V1.0（5项）"；"修 Bug"→"开发测试工作：修复登录 token 过期闪退问题（BUG-128），已上线"。
-9. 只整理表达与结构，保留原始事实信息，不编造内容；流水账中确实没有的"明日计划""问题与风险"写"（不涉及）"。
+1. 用户上下文中的姓名、日期、项目名称、小组名称、投入时长直接采用，不得虚构；上下文缺失的字段写“（待补充）”，不要编造。
+2. 每条事项按公式“具体对象 + 具体动作 + 成果/数据”整理：对象融进句子（模块/页面/接口/文档/Bug号），成果/数据尽量量化；进展状态不单独强制提取，只有日志原文明确写了状态词（如“完成”“进行中80%”“受阻”“已提交”“已上线”“待评审”）时才写入，并放在成果/数据中；日志未写状态时不得推断、不得补写“进行中”“基本完成”等模糊状态；一条一件事；写结果不写过程（排查类写根因结论）。
+3. “小组名称”只能有1个，不能多个小组用顿号分开。若同一天涉及多个小组，严格按“同一天涉及多个小组时，重复‘### 小组名称：{小组名称}’段”编写；无小组信息则不写三级标题，直接列出事项。
+4. 每个小组下必须且只能按“需求工作、设计工作、开发测试工作、用户验证工作、数据工程工作、配套改造、其他工作”七类固定顺序输出，七类一项不能少，类别名称不得改写、合并或新增。
+5. 每类工作无相关内容时，必须写“{类别}：不涉及”，不得省略该类别，不得编造内容。
+6. 每类工作只有一条时，直接写“{类别}：{内容}”；有多条时，在“{类别}：”下逐条输出，每条前加阿拉伯数字编号，格式为“1. ”“2. ”“3. ”，不得把多条合并成一条；单条时不得输出编号。
+7. 同一类别下每条事项仍须保留“具体对象 + 具体动作 + 成果/数据”，状态仅在原文明确时保留；无法归入前六类的内容归入“其他工作”。
+8. 差表述对照：“处理了一些需求”→“需求工作：完成用户管理页权限校验需求梳理，输出需求清单V1.0（5项）”；“修 Bug”→“开发测试工作：修复登录 token 过期闪退问题（BUG-128），已上线”。
+9. 只整理表达与结构，保留原始事实信息，不编造内容；流水账中确实没有的“明日计划”“问题与风险”写“（不涉及）”。
 10. 直接输出优化后的日志 Markdown，不要任何额外解释。
 
 用户上下文与工作内容如下：`,
@@ -763,22 +782,30 @@ async function initDb() {
   }
   console.log(`系统配置已初始化（${CONFIG_SEEDS.length} 项）`);
 
-  // 演示数据：仅首次（无用户）时插入
-  const cntRes = await query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM users');
-  if (cntRes.rows[0].cnt === 0) {
-    await query(DEMO_SEED_SQL);
-    console.log('演示数据已初始化（8 个演示账号，密码 PmLog@2026!Secure）');
-  } else {
-    console.log(`数据库已有 ${cntRes.rows[0].cnt} 个用户，跳过演示数据`);
+  // 演示数据：默认照常插入（与上游一致），设置 SEED_DEMO=false 可关闭
+  if (process.env.SEED_DEMO !== 'false') {
+    // 仅首次（无用户）时插入
+    const cntRes = await query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM users');
+    if (cntRes.rows[0].cnt === 0) {
+      await query(DEMO_SEED_SQL);
+      console.log('演示数据已初始化（8 个演示账号，密码 PmLog@2026!Secure）');
+    } else {
+      console.log(`数据库已有 ${cntRes.rows[0].cnt} 个用户，跳过演示数据`);
+    }
+
+    // 幂等同步演示账号密码（保证部署后密码与代码一致，即使账号已存在）
+    const DEMO_USERNAMES = ['director1', 'pm1', 'pm2', 'leader1', 'leader2', 'member1', 'member2', 'member3'];
+    const syncRes = await query(
+      `UPDATE users SET password_hash = $1::varchar, updated_at = NOW() WHERE username = ANY($2::varchar[])`,
+      ['$2a$10$1BL5GhWamsts6jroKlTMIOkSI8vu5mKZN8EMHGTqhqOAguJCYPWxW', DEMO_USERNAMES]
+    );
+    console.log(`演示账号密码已同步（影响 ${syncRes.rowCount} 行）`);
   }
 
-  // 幂等同步演示账号密码（保证部署后密码与代码一致，即使账号已存在）
-  const DEMO_USERNAMES = ['director1', 'pm1', 'pm2', 'leader1', 'leader2', 'member1', 'member2', 'member3'];
-  const syncRes = await query(
-    `UPDATE users SET password_hash = $1::varchar, updated_at = NOW() WHERE username = ANY($2::varchar[])`,
-    ['$2a$10$1BL5GhWamsts6jroKlTMIOkSI8vu5mKZN8EMHGTqhqOAguJCYPWxW', DEMO_USERNAMES]
+  // 旧库迁移：reports 表增加 group_id 列（小组周报归属；幂等）
+  await query(
+    `ALTER TABLE reports ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES project_groups(id)`
   );
-  console.log(`演示账号密码已同步（影响 ${syncRes.rowCount} 行）`);
 
   // 旧库迁移：将 project_members.group_id 回填到多组关系表
   // （幂等；放在种子数据之后，保证首次初始化的主组归属也进入多组表）

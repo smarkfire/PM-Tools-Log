@@ -3,6 +3,8 @@
  */
 import express from 'express';
 import cors from 'cors';
+import path from 'path';
+import fs from 'fs';
 import { env } from './config/env';
 import router from './routes';
 import { errorHandler } from './middleware/errorHandler';
@@ -44,6 +46,17 @@ app.post('/api/setup', async (req, res) => {
 
 // 业务路由
 app.use('/api', router);
+
+// 前端静态资源（单容器部署：WEB_DIST 指向 vite 构建产物，默认 ../public）
+const webDist = process.env.WEB_DIST || path.join(__dirname, '../../public');
+if (fs.existsSync(webDist)) {
+  app.use(express.static(webDist));
+  // SPA history 回退：非 /api 的 GET 请求一律返回 index.html
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api')) return next();
+    res.sendFile(path.join(webDist, 'index.html'));
+  });
+}
 
 // 404
 app.use((_req, res) => {

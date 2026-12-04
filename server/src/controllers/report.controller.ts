@@ -4,11 +4,12 @@
  * 权限规则：
  * - 个人报告：任何用户可生成自己的；总监/有权者可生成权限范围内成员的
  * - 项目报告：仅项目总监或该项目经理可生成
+ * - 小组报告：项目全体成员均可生成（限本人参与的项目）
  */
 import { Request, Response } from 'express';
 import { queryMany, queryOne } from '../config/db';
 import { success, fail } from '../utils/response';
-import { getDataScope, canManageProject } from '../services/permission.service';
+import { getDataScope, canManageProject, canAccessProject } from '../services/permission.service';
 import { chat, AiProvider } from '../services/ai.service';
 import { getUserAiConfig } from '../services/config.service';
 import { getEffectivePrompt } from '../services/prompt.service';
@@ -210,7 +211,8 @@ async function filterLogsByGroup(group: { id: number; name: string }, logRows: a
 /**
  * 生成报告
  * POST /api/reports/generate
- * body: { type: 'weekly'|'monthly', scope: 'personal'|'project', targetUserId?, projectId?,
+ * body: { type: 'weekly'|'monthly', scope: 'personal'|'project'|'group', targetUserId?, projectId?,
+ *         groupId?（项目报告可选；为兼容旧版，scope=group 时按该小组生成，落库仍为 project）,
  *         date?（基准日期，自动推算周期）, startDate?/endDate?（自定义范围，优先于 date）,
  *         provider?, promptId? }
  */
@@ -218,8 +220,14 @@ export async function generateReport(req: Request, res: Response) {
   const currentUserId = req.authUser!.id;
   const { type, scope, targetUserId, projectId, groupId, date, startDate, endDate, provider, promptId, groupBy } =
     req.body || {};
-  if (!['weekly', 'monthly'].includes(type) || !['personal', 'project'].includes(scope)) {
+  if (!['weekly', 'monthly'].includes(type) || !['personal', 'project', 'group'].includes(scope)) {
     res.status(400).json(fail('无效的报告类型或范围'));
+    return;
+  }
+  // 兼容旧版调用：scope='group' 等价于"项目报告 + 指定小组"，统一落库为 scope='project'（带 group_id）
+  const scopeType = (scope === 'group' ? 'project' : scope) as 'personal' | 'project';
+  if (scopeType === 'project' && scope === 'group' && !groupId) {
+    res.status(400).json(fail('小组报告必须指定小组'));
     return;
   }
   const aiProvider: AiProvider = provider === 'deepseek' ? 'deepseek' : 'qwen';
@@ -249,7 +257,7 @@ export async function generateReport(req: Request, res: Response) {
   /** 项目报告可指定小组（group 报告）：只为该小组生成 */
   let group: { id: number; name: string } | null = null;
 
-  if (scope === 'personal') {
+  if (scopeType === 'personal') {
     // 个人报告：目标用户（默认自己）
     const target = targetUserId || currentUserId;
     if (target !== currentUserId) {
@@ -273,16 +281,12 @@ export async function generateReport(req: Request, res: Response) {
     );
     titlePrefix = targetUser ? `${targetUser.display_name} 的` : '';
   } else {
-    // 项目报告：需管理权限
+    // 项目报告：整项目报告需管理权限；指定小组的小组报告项目全体成员均可生成（限本人参与的项目）
     if (!projectId) {
       res.status(400).json(fail('项目报告必须指定项目'));
       return;
     }
     const pid = parseInt(projectId, 10);
-    if (!(await canManageProject(currentUserId, pid))) {
-      res.status(403).json(fail('无权限：仅项目总监或该项目经理可生成项目报告', 403));
-      return;
-    }
     const project = await queryOne<{ name: string }>('SELECT name FROM projects WHERE id = $1', [pid]);
     if (!project) {
       res.status(400).json(fail('项目不存在'));
@@ -299,6 +303,14 @@ export async function generateReport(req: Request, res: Response) {
         res.status(400).json(fail('小组不存在或不属于该项目'));
         return;
       }
+      // 小组报告：项目全体成员均可生成（对应本地 3ab2423 的权限策略）
+      if (!(await canAccessProject(currentUserId, pid))) {
+        res.status(403).json(fail('无权限：仅项目成员可生成该项目的小组报告', 403));
+        return;
+      }
+    } else if (!(await canManageProject(currentUserId, pid))) {
+      res.status(403).json(fail('无权限：仅项目总监或该项目经理可生成项目报告', 403));
+      return;
     }
 
     // 项目成员（圈定 v2 日志候选范围：v2 日志项目信息在内容中，无 project_id）
@@ -308,8 +320,8 @@ export async function generateReport(req: Request, res: Response) {
     );
     // v1 日志按 project_id 归属；v2 日志按"成员 + 内容含『## 项目名称：xxx』标题"归属（兼容旧格式）
     logRows = await queryMany(
-      `SELECT wl.id, wl.user_id, wl.source, wl.log_date, wl.content, wl.optimized_content, wl.hours,
-              p.name AS project_name, u.display_name
+      `SELECT wl.id, wl.user_id, wl.project_id, wl.source, wl.log_date, wl.content, wl.optimized_content,
+              wl.hours, p.name AS project_name, u.display_name
        FROM work_logs wl
        JOIN users u ON u.id = wl.user_id
        LEFT JOIN projects p ON p.id = wl.project_id
@@ -340,7 +352,7 @@ export async function generateReport(req: Request, res: Response) {
 
   // 组装日志上下文（优先使用优化后内容）
   // 项目报告支持"按小组分组"模式：按小组分节组织，含各组工时与空组提醒（单小组报告不分组）
-  const useGroupBy = scope === 'project' && groupBy === 'group' && !group;
+  const useGroupBy = scopeType === 'project' && groupBy === 'group' && !group;
   let logContext: string;
   if (useGroupBy) {
     logContext = await buildGroupedLogContext(parseInt(projectId, 10), logRows);
@@ -389,7 +401,8 @@ export async function generateReport(req: Request, res: Response) {
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
     ],
-    { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek }
+    { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      meta: { userId: currentUserId, feature: 'report' } }
   );
 
   // 保存报告（小组报告记录 group_id，便于列表区分与追溯）
@@ -398,10 +411,10 @@ export async function generateReport(req: Request, res: Response) {
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
     [
       type,
-      scope,
+      scopeType,
       currentUserId,
-      scope === 'personal' ? targetUserId || currentUserId : null,
-      scope === 'project' ? projectId : null,
+      scopeType === 'personal' ? targetUserId || currentUserId : null,
+      scopeType === 'project' ? projectId : null,
       group ? group.id : null,
       start,
       end,
@@ -424,10 +437,18 @@ export async function listReports(req: Request, res: Response) {
   const conditions: string[] = [];
   const params: any[] = [];
 
-  // 权限过滤：总监看全部；经理/组长看权限范围内目标用户的报告；成员看自己生成或关于自己的
+  // 权限过滤：总监看全部；经理/组长看权限范围内目标用户的报告；成员看自己生成或关于自己的；
+  // 小组报告对该项目全体成员可见
   if (scopeData.type !== 'all') {
     params.push([...(scopeData.userIds || []), currentUserId]);
-    conditions.push(`(r.target_user_id = ANY($${params.length}::int[]) OR r.user_id = ANY($${params.length}::int[]))`);
+    const usersIdx = params.length;
+    params.push(currentUserId);
+    conditions.push(
+      `(r.target_user_id = ANY($${usersIdx}::int[]) OR r.user_id = ANY($${usersIdx}::int[])
+       OR (r.group_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM project_members pm
+            WHERE pm.project_id = r.project_id AND pm.user_id = $${params.length})))`
+    );
   }
 
   const { type, scope, projectId, page, pageSize } = req.query;
@@ -493,14 +514,17 @@ export async function getReport(req: Request, res: Response) {
     res.status(404).json(fail('报告不存在'));
     return;
   }
-  // 权限校验：总监全部可见；项目报告需可见该项目；个人报告需为生成者/目标/权限内
+  // 权限校验：总监全部可见；小组报告项目成员可见；项目报告需可见该项目；个人报告需为生成者/目标/权限内
   const scopeData = await getDataScope(currentUserId);
   const canView =
     report.user_id === currentUserId ||
     (report.target_user_id === currentUserId) ||
     scopeData.type === 'all' ||
     (report.target_user_id ? scopeData.userIds?.includes(report.target_user_id) : false) ||
-    (report.project_id ? scopeData.projectIds?.includes(report.project_id) : false);
+    (report.project_id ? scopeData.projectIds?.includes(report.project_id) : false) ||
+    (report.group_id && report.project_id
+      ? await canAccessProject(currentUserId, report.project_id)
+      : false);
   if (!canView) {
     res.status(403).json(fail('无权限查看该报告', 403));
     return;

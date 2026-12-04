@@ -8,6 +8,7 @@
  * - 组员：仅查看自己的日志
  */
 import { Request, Response } from 'express';
+import ExcelJS from 'exceljs';
 import { queryMany, queryOne } from '../config/db';
 import { success, fail } from '../utils/response';
 import { getDataScope } from '../services/permission.service';
@@ -133,11 +134,13 @@ const REVIEW_PROTOCOL_APPENDIX = `【质检评分标准】（对日志终稿复�
 评分必须先在思考中逐项计算（结构层级 X/10、投入时长 X/10、明日计划 X/10、问题风险 X/10、事项质量 X/60），score 为各项之和；同一篇日志只要内容相同，无论评多少次都应得到相同的分数。`;
 
 /**
- * 查询日志列表（按数据权限过滤）
- * GET /api/logs?projectId=&userId=&startDate=&endDate=&keyword=&page=&pageSize=
+ * 日志列表查询条件构建（列表与导出共用，保证数据权限一致）
+ * 返回 error 时表示无权限（调用方直接返回 403）
  */
-export async function listLogs(req: Request, res: Response) {
-  const currentUserId = req.authUser!.id;
+async function buildLogListConditions(
+  currentUserId: number,
+  q: any
+): Promise<{ whereClause: string; params: any[]; error?: string }> {
   const scope = await getDataScope(currentUserId);
 
   const conditions: string[] = [];
@@ -158,7 +161,7 @@ export async function listLogs(req: Request, res: Response) {
     }
   }
 
-  const { projectId, userId, startDate, endDate, keyword, page, pageSize, source } = req.query;
+  const { projectId, userId, startDate, endDate, keyword, source } = q;
   if (source) {
     params.push(String(source));
     conditions.push(`wl.source = $${params.length}`);
@@ -183,8 +186,7 @@ export async function listLogs(req: Request, res: Response) {
         crossGroupVisible = !!marked;
       }
       if (!crossGroupVisible) {
-        res.status(403).json(fail('无权限查看该用户的日志', 403));
-        return;
+        return { whereClause: '', params: [], error: '无权限查看该用户的日志' };
       }
     }
     params.push(targetUserId);
@@ -204,6 +206,22 @@ export async function listLogs(req: Request, res: Response) {
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  return { whereClause, params };
+}
+
+/**
+ * 查询日志列表（按数据权限过滤）
+ * GET /api/logs?projectId=&userId=&startDate=&endDate=&keyword=&page=&pageSize=
+ */
+export async function listLogs(req: Request, res: Response) {
+  const currentUserId = req.authUser!.id;
+  const { whereClause, params, error } = await buildLogListConditions(currentUserId, req.query);
+  if (error) {
+    res.status(403).json(fail(error, 403));
+    return;
+  }
+
+  const { page, pageSize } = req.query;
   const pageNum = Math.max(1, parseInt((page as string) || '1', 10));
   const size = Math.min(100, Math.max(1, parseInt((pageSize as string) || '20', 10)));
 
@@ -231,6 +249,81 @@ export async function listLogs(req: Request, res: Response) {
   );
 
   res.json(success({ list: logs, total: totalRes?.cnt || 0, page: pageNum, pageSize: size }));
+}
+
+/**
+ * 导出日志为 Excel（与列表同一套数据权限和筛选条件，上限 5000 行）
+ * GET /api/logs/export?projectId=&userId=&startDate=&endDate=&keyword=
+ */
+export async function exportLogs(req: Request, res: Response) {
+  const currentUserId = req.authUser!.id;
+  const { whereClause, params, error } = await buildLogListConditions(currentUserId, req.query);
+  if (error) {
+    res.status(403).json(fail(error, 403));
+    return;
+  }
+
+  const logs = await queryMany(
+    `SELECT wl.log_date, wl.hours, wl.content, wl.optimized_content, wl.created_at,
+            u.display_name AS user_name, u.username, p.name AS project_name,
+            ${GROUP_MARKS_SUBSQL}
+     FROM work_logs wl
+     JOIN users u ON u.id = wl.user_id
+     LEFT JOIN projects p ON p.id = wl.project_id
+     ${whereClause}
+     ORDER BY wl.log_date DESC, wl.id DESC
+     LIMIT 5000`,
+    params
+  );
+
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('工作日志');
+  sheet.columns = [
+    { header: '日期', key: 'date', width: 12 },
+    { header: '姓名', key: 'name', width: 12 },
+    { header: '工号', key: 'username', width: 12 },
+    { header: '所属项目', key: 'project', width: 36 },
+    { header: '工时(h)', key: 'hours', width: 9 },
+    { header: '小组标记', key: 'groups', width: 24 },
+    { header: '日志内容', key: 'content', width: 80 },
+    { header: '提交时间', key: 'created', width: 20 },
+  ];
+  sheet.getRow(1).font = { bold: true };
+
+  const num = (v: unknown): number | null => (v == null ? null : Number(v));
+  for (const l of logs) {
+    const marks = Array.isArray(l.group_marks) ? l.group_marks : [];
+    sheet.addRow({
+      date: fmtDayText(l.log_date),
+      name: l.user_name,
+      username: l.username,
+      project: l.project_name || '',
+      hours: num(l.hours),
+      groups: marks.map((m: any) => `${m.groupName}${m.hours != null ? `(${m.hours}h)` : ''}`).join('、'),
+      content: l.optimized_content || l.content || '',
+      created: l.created_at ? new Date(l.created_at).toLocaleString('zh-CN', { hour12: false }) : '',
+    });
+  }
+
+  const filename = `工作日志_${fmtDayText(new Date())}.xlsx`;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="logs.xlsx"; filename*=UTF-8''${encodeURIComponent(filename)}`
+  );
+  await workbook.xlsx.write(res);
+  res.end();
+}
+
+/** 日期统一格式化为 YYYY-MM-DD（pg DATE 列返回 Date 对象） */
+function fmtDayText(v: unknown): string {
+  if (v instanceof Date) {
+    const y = v.getFullYear();
+    const m = String(v.getMonth() + 1).padStart(2, '0');
+    const d = String(v.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return String(v);
 }
 
 /**
@@ -452,7 +545,8 @@ export async function optimizeLog(req: Request, res: Response) {
       { role: 'system', content: systemPrompt },
       { role: 'user', content },
     ],
-    { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek }
+    { override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      meta: { userId, feature: 'log_optimize' } }
   );
   res.json(success({ optimizedContent: result, provider: aiProvider }, '优化完成'));
 }
@@ -573,6 +667,7 @@ export async function assistLog(req: Request, res: Response) {
     for await (const chunk of chatStream(aiProvider, messages, {
       temperature: 0.3,
       override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      meta: { userId, feature: 'log_optimize' },
     })) {
       // 模型原生思考流（reasoning_content）：直接推送给前端展示
       if (chunk.type === 'reasoning') {
@@ -689,6 +784,7 @@ export async function reviewLog(req: Request, res: Response) {
     const full = await chat(aiProvider, messages, {
       temperature: 0, // 复检要求确定性：同一篇日志多次评分应得到相同分数
       override: aiProvider === 'qwen' ? userAiConfig.qwen : userAiConfig.deepseek,
+      meta: { userId, feature: 'log_optimize' },
     });
     const SEP = '===JSON===';
     const sepIdx = full.indexOf(SEP);
@@ -715,7 +811,18 @@ export async function reviewLog(req: Request, res: Response) {
     }
     res.json(success({ score, summary, suggestions }));
   } catch (e: any) {
-    res.status(500).json(fail(e?.message || 'AI 调用失败'));
+    // 对前端只返回中文原因，避免把英文异常与裸错误码直接暴露到界面
+    if (e?.name === 'AbortError') {
+      res.status(504).json(fail('AI 质检服务响应超时，请稍后重试', 504));
+      return;
+    }
+    const raw = String(e?.message || '');
+    const message = raw.includes('未配置 API Key')
+      ? raw
+      : /AI 接口调用失败/.test(raw)
+        ? 'AI 质检服务返回异常（模型接口错误），请稍后重试'
+        : 'AI 质检服务暂时不可用，请稍后重试';
+    res.status(500).json(fail(message));
   }
 }
 

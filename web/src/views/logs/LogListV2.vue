@@ -293,9 +293,49 @@
     </el-dialog>
 
     <!-- 保存修改前二次质检：展示分数与修改建议，确认保存或返回修改 -->
-    <el-dialog v-model="reviewVisible" title="保存前质量检查" :width="isMobile ? '92%' : '520px'" top="8vh">
-      <div v-if="!reviewResult" v-loading="reviewing" class="review-loading">AI 正在复检日志，请稍候…</div>
+    <el-dialog
+      v-model="reviewVisible"
+      title="保存前质量检查"
+      :width="isMobile ? '92%' : '520px'"
+      top="8vh"
+      :close-on-click-modal="false"
+    >
+      <!-- 失败：内嵌错误态，给出中文原因与后续操作，不再只转圈 -->
+      <div v-if="reviewError" class="review-error">
+        <el-alert type="error" :closable="false" show-icon title="质量检查未能完成" />
+        <div class="review-error-reason">失败原因：{{ reviewError }}</div>
+        <div class="review-error-hint">
+          可以点击“重试检查”重新质检，或跳过质检直接保存（保存后无质量得分）。
+        </div>
+      </div>
+      <!-- 检查中：可见的文字说明 + 轮换步骤 + 已用时 -->
+      <div v-else-if="!reviewResult" class="review-loading">
+        <el-icon class="review-spin"><Loading /></el-icon>
+        <div class="review-loading-text">
+          <div class="review-loading-title">正在检查日志质量…</div>
+          <div class="review-loading-step">{{ reviewStep }}</div>
+          <div class="review-loading-elapsed">
+            已用时 {{ reviewElapsed }} 秒，通常需要 10–30 秒，请勿关闭页面
+          </div>
+        </div>
+      </div>
       <template v-else>
+        <el-alert
+          v-if="reviewResult.score != null && reviewResult.score >= 80"
+          type="success"
+          :closable="false"
+          show-icon
+          title="质量检查通过，可以保存"
+          style="margin-bottom: 12px"
+        />
+        <el-alert
+          v-else
+          type="warning"
+          :closable="false"
+          show-icon
+          title="质量检查发现问题，建议按下方建议修改后再保存"
+          style="margin-bottom: 12px"
+        />
         <div class="review-head">
           <span class="review-score" :class="scoreClass(reviewResult.score)">
             {{ reviewResult.score != null ? reviewResult.score + ' 分' : '未评分' }}
@@ -314,24 +354,35 @@
         <div v-else class="review-sug-title" style="color: var(--el-color-success)">
           AI 未发现需要修改的问题。
         </div>
+        <div class="review-meta">本次检查用时 {{ reviewDuration }} 秒</div>
       </template>
       <template #footer>
-        <el-button @click="reviewVisible = false">返回修改</el-button>
-        <el-button type="success" :loading="editSaving" :disabled="!reviewResult" @click="confirmSaveEdited">
-          <el-icon><Check /></el-icon>确认保存
-        </el-button>
+        <template v-if="reviewError">
+          <el-button :disabled="reviewing" @click="reviewVisible = false">返回修改</el-button>
+          <el-button :loading="reviewing" @click="runReview">重试检查</el-button>
+          <el-button type="warning" :loading="editSaving" @click="confirmSaveEdited">
+            跳过质检直接保存
+          </el-button>
+        </template>
+        <template v-else>
+          <el-button @click="reviewVisible = false">返回修改</el-button>
+          <el-button type="success" :loading="editSaving" :disabled="!reviewResult" @click="confirmSaveEdited">
+            <el-icon><Check /></el-icon>确认保存
+          </el-button>
+        </template>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { approvalApi, chatApi, logApi } from '../../api';
 import { useUserStore } from '../../stores/user';
 import { useAppStore } from '../../stores/app';
 import { formatDateTime, isInCurrentWeek } from '../../utils/date';
+import { describeAiError } from '../../utils/aiError';
 import MdPreview from '../../components/MdPreview.vue';
 import type { WorkLog } from '../../types';
 
@@ -463,6 +514,47 @@ interface ReviewResult {
 const reviewVisible = ref(false);
 const reviewing = ref(false);
 const reviewResult = ref<ReviewResult | null>(null);
+const reviewError = ref('');
+
+// 质检进度：轮换提示 + 已用时，避免只显示转圈无文字
+const REVIEW_STEPS = [
+  '正在解析日志结构…',
+  '正在核对好日志规范…',
+  '正在评估事项质量与量化成果…',
+  '正在计算质量得分…',
+];
+const reviewStep = ref(REVIEW_STEPS[0]);
+const reviewElapsed = ref(0);
+const reviewDuration = ref(0);
+let reviewStepTimer: number | undefined;
+let reviewElapsedTimer: number | undefined;
+
+function startReviewProgress() {
+  stopReviewProgress();
+  let i = 0;
+  reviewStep.value = REVIEW_STEPS[0];
+  reviewElapsed.value = 0;
+  reviewStepTimer = window.setInterval(() => {
+    i = Math.min(i + 1, REVIEW_STEPS.length - 1);
+    reviewStep.value = REVIEW_STEPS[i];
+  }, 2600);
+  reviewElapsedTimer = window.setInterval(() => {
+    reviewElapsed.value += 1;
+  }, 1000);
+}
+
+function stopReviewProgress() {
+  if (reviewStepTimer) {
+    clearInterval(reviewStepTimer);
+    reviewStepTimer = undefined;
+  }
+  if (reviewElapsedTimer) {
+    clearInterval(reviewElapsedTimer);
+    reviewElapsedTimer = undefined;
+  }
+}
+
+onUnmounted(stopReviewProgress);
 
 const applyVisible = ref(false);
 const applySubmitting = ref(false);
@@ -530,9 +622,19 @@ async function saveEdited() {
     ElMessage.warning('日志内容不能为空');
     return;
   }
+  await runReview();
+}
+
+/** 执行（或重试）质检：加载中展示进度与耗时，失败时在弹窗内给出中文原因 */
+async function runReview() {
+  const log = currentLog.value;
+  if (!log || reviewing.value) return;
   reviewResult.value = null;
+  reviewError.value = '';
+  reviewDuration.value = 0;
   reviewVisible.value = true;
   reviewing.value = true;
+  startReviewProgress();
   // 质检模型：优先用日志生成时的模型（若仍可用），否则用已配置的默认模型
   const preferredProvider =
     (log.ai_provider === 'deepseek' && providers.deepseekConfigured) ||
@@ -545,21 +647,12 @@ async function saveEdited() {
       content: editForm.content.trim(),
       provider: preferredProvider || undefined,
     });
+    reviewDuration.value = Math.max(1, reviewElapsed.value);
     reviewResult.value = res.data;
-  } catch (e: any) {
-    reviewVisible.value = false;
-    const msg = e?.response?.data?.message || e?.message || '网络异常';
-    try {
-      await ElMessageBox.confirm(`质量检查失败（${msg}），是否跳过质检直接保存？`, '提示', {
-        type: 'warning',
-        confirmButtonText: '直接保存',
-        cancelButtonText: '取消',
-      });
-      await confirmSaveEdited();
-    } catch {
-      // 用户取消
-    }
+  } catch (e) {
+    reviewError.value = describeAiError(e);
   } finally {
+    stopReviewProgress();
     reviewing.value = false;
   }
 }
@@ -824,12 +917,84 @@ onMounted(async () => {
 
 /* ==================== 保存前质检弹窗 ==================== */
 .review-loading {
-  min-height: 90px;
+  min-height: 120px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: var(--text-secondary);
+  gap: 14px;
+  padding: 10px 0;
+}
+
+.review-spin {
+  font-size: 38px;
+  color: var(--primary-color, #409eff);
+  animation: review-rotate 1s linear infinite;
+}
+
+@keyframes review-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.review-loading-text {
+  text-align: center;
+}
+
+.review-loading-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.review-loading-step {
+  margin-top: 6px;
   font-size: 13px;
+  color: var(--text-secondary);
+  animation: step-fade 0.5s ease;
+}
+
+.review-loading-elapsed {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-placeholder);
+}
+
+@keyframes step-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.review-error {
+  min-height: 110px;
+  padding: 4px 0 0;
+}
+
+.review-error-reason {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+
+.review-error-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.review-meta {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-placeholder);
 }
 
 .review-head {

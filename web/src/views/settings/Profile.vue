@@ -164,21 +164,8 @@ const pwdRules = {
   newPassword: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
     {
-      validator: (_rule: any, value: string, callback: any) => {
-        if (!value) return callback();
-        if (value.length < 8 || value.length > 64) {
-          return callback(new Error('密码长度需为 8~64 位'));
-        }
-        let kinds = 0;
-        if (/[A-Z]/.test(value)) kinds++;
-        if (/[a-z]/.test(value)) kinds++;
-        if (/[0-9]/.test(value)) kinds++;
-        if (/[^A-Za-z0-9]/.test(value)) kinds++;
-        if (kinds < 3) {
-          return callback(new Error('密码强度不足：需包含大写字母、小写字母、数字、特殊字符中的至少三类'));
-        }
-        callback();
-      },
+      pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^a-zA-Z0-9]).{12,}$/,
+      message: '密码至少12位，需含大小写字母、数字和特殊符号',
       trigger: 'blur',
     },
   ],
@@ -313,7 +300,7 @@ async function handleChangePassword() {
     });
     ElMessage.success('密码修改成功，请重新登录');
     userStore.logout();
-    window.location.href = '/login';
+    window.location.href = `${import.meta.env.BASE_URL}login`;
   } finally {
     changing.value = false;
   }

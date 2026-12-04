@@ -16,6 +16,9 @@ import type {
   ProjectMember,
 } from '../types';
 
+// 与 request.ts 一致：子路径部署时 API 必须带 vite base 前缀（如 /coalchemllm/log/）
+const BASE = import.meta.env.BASE_URL;
+
 // ==================== 认证 ====================
 export const authApi = {
   register: (data: { username: string; email: string; password: string; displayName?: string }) =>
@@ -31,6 +34,15 @@ export const authApi = {
 // ==================== 用户 ====================
 export const userApi = {
   list: (keyword?: string) => request.get('/users', { params: { keyword } }),
+  create: (data: {
+    username: string;
+    displayName: string;
+    password: string;
+    role?: string;
+    email?: string;
+    projectId?: number;
+    projectRole?: string;
+  }) => request.post('/users', data),
   updateRole: (id: number, role: string) => request.put(`/users/${id}/role`, { role }),
   available: (projectId: number, keyword?: string) =>
     request.get('/users/available', { params: { projectId, keyword } }),
@@ -93,6 +105,8 @@ export const logApi = {
     aiScore?: number;
   }) => request.post('/logs', data),
   remove: (id: number) => request.delete(`/logs/${id}`),
+  exportLogs: (params: LogQuery) =>
+    request.get('/logs/export', { params, responseType: 'blob' }),
   optimize: (data: { content: string; provider: string; promptId?: number }) =>
     request.post<{ optimizedContent: string; provider: string }>('/logs/optimize', data),
   /** 新版填报：对话式生成 + 质量检查 + 优化（多轮澄清） */
@@ -109,7 +123,8 @@ export const logApi = {
   review: (data: { date: string; content: string; provider?: string; promptId?: number }) =>
     request.post<{ score: number | null; summary: string; suggestions: string[] }>(
       '/logs/assist/review',
-      data
+      data,
+      { silent: true } as any // 错误由质检弹窗统一展示友好中文提示
     ),
   /** 质检后"返回修改"：按选中的质检建议由 AI 修订日志（其余内容保持原样） */
   applySuggestions: (data: {
@@ -139,7 +154,7 @@ export const logApi = {
     }
   ) => {
     const token = localStorage.getItem('token');
-    const res = await fetch('/api/logs/assist', {
+    const res = await fetch(`${BASE}api/logs/assist`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -219,7 +234,7 @@ export const todoApi = {
 export const reportApi = {
   generate: (data: {
     type: 'weekly' | 'monthly';
-    scope: 'personal' | 'project';
+    scope: 'personal' | 'project' | 'group';
     targetUserId?: number;
     projectId?: number;
     /** 项目报告可指定小组，为该小组单独生成 */
@@ -372,7 +387,7 @@ export const chatApi = {
     }
   ) => {
     const token = localStorage.getItem('token');
-    const res = await fetch(`/api/chat/conversations/${id}/messages/stream`, {
+    const res = await fetch(`${BASE}api/chat/conversations/${id}/messages/stream`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -448,6 +463,27 @@ export const aiConfigApi = {
     request.put('/ai-config', data),
 };
 
+// ==================== AI 用量统计（仅项目总监/管理员） ====================
+export interface AiUsageOverview {
+  days: number;
+  totals: {
+    calls: number;
+    successCalls: number;
+    successRate: number;
+    totalTokens: number;
+    promptTokens: number;
+    completionTokens: number;
+    avgDurationMs: number;
+  };
+  daily: { day: string; calls: number; totalTokens: number; avgDurationMs: number }[];
+  byFeature: { feature: string; calls: number; totalTokens: number; avgDurationMs: number }[];
+  byUser: { username: string; displayName: string; calls: number; totalTokens: number; avgDurationMs: number }[];
+}
+
+export const aiUsageApi = {
+  overview: (days: number) => request.get<AiUsageOverview>('/ai-usage/overview', { params: { days } }),
+};
+
 // ==================== 菜单可见性 ====================
 export interface MenuVisibility {
   logsWrite: boolean;
@@ -470,6 +506,7 @@ export interface MenuVisibility {
   inbox?: boolean;
   approvals?: boolean;
   feedback?: boolean;
+  aiUsage?: boolean;
 }
 
 /** 角色菜单可见性配置：角色 → 菜单开关 */

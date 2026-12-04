@@ -25,6 +25,7 @@ router.put('/auth/password', authMiddleware, wrap(authController.changePassword)
 
 // ==================== 用户管理 ====================
 router.get('/users', authMiddleware, wrap(userController.listUsers));
+router.post('/users', authMiddleware, wrap(userController.createUser));
 router.put('/users/:id/role', authMiddleware, wrap(userController.updateUserRole));
 router.get('/users/available', authMiddleware, wrap(userController.listAvailableUsers));
 
@@ -42,6 +43,7 @@ router.delete('/projects/:id/groups/:groupId', authMiddleware, wrap(projectContr
 // ==================== 工作日志 ====================
 router.get('/logs', authMiddleware, wrap(logController.listLogs));
 router.get('/logs/stats', authMiddleware, wrap(logController.logStats));
+router.get('/logs/export', authMiddleware, wrap(logController.exportLogs));
 router.get('/logs/:id', authMiddleware, wrap(logController.getLog));
 router.post('/logs', authMiddleware, wrap(logController.saveLog));
 router.delete('/logs/:id', authMiddleware, wrap(logController.deleteLog));
@@ -123,5 +125,9 @@ router.get('/notifications', authMiddleware, wrap(notificationController.listNot
 router.get('/notifications/unread-count', authMiddleware, wrap(notificationController.unreadCount));
 router.put('/notifications/:id/read', authMiddleware, wrap(notificationController.markRead));
 router.put('/notifications/read-all', authMiddleware, wrap(notificationController.markAllRead));
+
+// ==================== AI 用量统计（仅项目总监） ====================
+import * as aiUsageController from '../controllers/aiUsage.controller';
+router.get('/ai-usage/overview', authMiddleware, wrap(aiUsageController.overview));
 
 export default router;

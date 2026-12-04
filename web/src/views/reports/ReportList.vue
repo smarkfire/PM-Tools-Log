@@ -41,14 +41,14 @@
         </el-table-column>
         <el-table-column label="范围" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.scope === 'project' ? 'danger' : 'success'" size="small" effect="light">
-              {{ row.scope === 'project' ? '项目' : '个人' }}
+            <el-tag :type="scopeTagType(row.scope)" size="small" effect="light">
+              {{ scopeLabel(row.scope) }}
             </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="对象" min-width="140">
           <template #default="{ row }">
-            {{ row.scope === 'project' ? (row.group_name ? `${row.project_name} · ${row.group_name}` : row.project_name) : (row.target_name || '我') }}
+            {{ scopeTarget(row) }}
           </template>
         </el-table-column>
         <el-table-column label="周期" width="180">
@@ -82,13 +82,13 @@
             <el-tag :type="r.type === 'weekly' ? 'primary' : 'warning'" size="small">
               {{ r.type === 'weekly' ? '周报' : '月报' }}
             </el-tag>
-            <el-tag :type="r.scope === 'project' ? 'danger' : 'success'" size="small" effect="light">
-              {{ r.scope === 'project' ? '项目' : '个人' }}
+            <el-tag :type="scopeTagType(r.scope)" size="small" effect="light">
+              {{ scopeLabel(r.scope) }}
             </el-tag>
             <span class="report-time">{{ formatTime(r.created_at) }}</span>
           </div>
           <div class="report-subject">
-            {{ r.scope === 'project' ? (r.group_name ? `${r.project_name} · ${r.group_name}` : r.project_name) : (r.target_name || '我') }}
+            {{ scopeTarget(r) }}
           </div>
           <div class="report-period">{{ formatDateOnly(r.period_start) }} ~ {{ formatDateOnly(r.period_end) }}</div>
         </div>
@@ -113,8 +113,23 @@
         <el-form-item label="报告范围">
           <el-radio-group v-model="generateForm.scope">
             <el-radio-button value="personal">个人{{ typeLabel }}</el-radio-button>
+            <el-radio-button value="group" :disabled="!canGenerateGroup">小组{{ typeLabel }}</el-radio-button>
             <el-radio-button value="project" :disabled="!canGenerateProject">项目{{ typeLabel }}</el-radio-button>
           </el-radio-group>
+        </el-form-item>
+
+        <el-form-item v-if="generateForm.scope === 'group'" label="选择小组">
+          <el-select v-model="generateForm.groupId" placeholder="请选择小组（项目成员均可生成）" style="width: 100%">
+            <el-option
+              v-for="g in ledGroups"
+              :key="g.groupId"
+              :label="`${g.projectName} / ${g.groupName}`"
+              :value="g.groupId"
+            />
+          </el-select>
+          <div class="form-tip">
+            汇总该小组成员本期的工作日志（含跨组协作时标记到本组的内容），生成小组{{ typeLabel }}
+          </div>
         </el-form-item>
 
         <el-form-item v-if="generateForm.scope === 'project'" label="选择项目">
@@ -266,7 +281,7 @@
             {{ currentReport.type === 'weekly' ? '周报' : '月报' }}
           </el-descriptions-item>
           <el-descriptions-item label="范围">
-            {{ currentReport.scope === 'project' ? `项目：${currentReport.project_name}${currentReport.group_name ? ` · ${currentReport.group_name}` : ''}` : `个人：${currentReport.target_name || '我'}` }}
+            {{ scopeLabel(currentReport.scope) }}：{{ scopeTarget(currentReport) }}
           </el-descriptions-item>
           <el-descriptions-item label="周期">
             {{ formatDateOnly(currentReport.period_start) }} ~ {{ formatDateOnly(currentReport.period_end) }}
@@ -364,6 +379,11 @@ const providers = reactive({ qwenConfigured: false, deepseekConfigured: false })
 
 const generateVisible = ref(false);
 const generating = ref(false);
+// 本地时区的今天（toISOString 是 UTC，东八区 0-8 点会取到昨天）
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 const genLoadingVisible = ref(false);
 
 // 生成动作提示：轮换展示当前正在做的步骤
@@ -394,19 +414,35 @@ function stopGenSteps() {
 }
 const reportType = ref<'weekly' | 'monthly'>('weekly');
 const generateForm = reactive({
-  scope: 'personal' as 'personal' | 'project',
+  scope: 'personal' as 'personal' | 'project' | 'group',
   projectId: undefined as number | undefined,
   /** 项目报告可指定小组（可选），为该小组单独生成 */
   groupId: undefined as number | undefined,
   targetUserId: undefined as number | undefined,
   periodMode: 'auto' as 'auto' | 'custom',
-  date: new Date().toISOString().slice(0, 10),
+  date: localToday(),
   customRange: null as [string, string] | null,
   /** 项目报告呈现方式：group=按小组分组，flat=汇总平铺 */
   groupBy: 'group' as 'group' | 'flat',
   provider: 'qwen',
   promptId: undefined as number | undefined,
 });
+
+function scopeLabel(s: string) {
+  return s === 'project' ? '项目' : s === 'group' ? '小组' : '个人';
+}
+
+function scopeTagType(s: string) {
+  return s === 'project' ? 'danger' : s === 'group' ? 'warning' : 'success';
+}
+
+function scopeTarget(row: any) {
+  if (row.scope === 'project') {
+    return row.group_name ? `${row.project_name} · ${row.group_name}` : row.project_name;
+  }
+  if (row.scope === 'group') return row.group_name || row.project_name;
+  return row.target_name || '我';
+}
 
 const detailVisible = ref(false);
 const currentReport = ref<Report | null>(null);
@@ -419,6 +455,20 @@ const managedProjects = computed(() =>
 );
 
 const canGenerateProject = computed(() => managedProjects.value.length > 0);
+
+// 我可生成小组报告的小组：项目全体成员均可（限本人参与的项目；总监全部）
+const ledGroups = computed(() => {
+  const result: { projectId: number; projectName: string; groupId: number; groupName: string }[] = [];
+  projects.value.forEach((p) => {
+    if (!userStore.isDirector && !p.myRole) return;
+    (p.groups || []).forEach((g) => {
+      result.push({ projectId: p.id, projectName: p.name, groupId: g.id, groupName: g.name });
+    });
+  });
+  return result;
+});
+
+const canGenerateGroup = computed(() => ledGroups.value.length > 0);
 
 // 当前所选项目的小组（项目报告可为单个小组生成）——随所选项目联动
 const currentProjectGroups = computed(
@@ -531,7 +581,7 @@ function showGenerateDialog(type: 'weekly' | 'monthly') {
   generateForm.groupId = undefined;
   generateForm.targetUserId = undefined;
   generateForm.periodMode = 'auto';
-  generateForm.date = new Date().toISOString().slice(0, 10);
+  generateForm.date = localToday();
   generateForm.customRange = null;
   generateForm.groupBy = 'group';
   if (!providers.qwenConfigured && providers.deepseekConfigured) {
@@ -547,6 +597,10 @@ async function handleGenerate() {
     ElMessage.warning('请选择项目');
     return;
   }
+  if (generateForm.scope === 'group' && !generateForm.groupId) {
+    ElMessage.warning('请选择小组');
+    return;
+  }
   let startDate: string | undefined;
   let endDate: string | undefined;
   if (generateForm.periodMode === 'custom') {
@@ -557,6 +611,11 @@ async function handleGenerate() {
     startDate = generateForm.customRange[0];
     endDate = generateForm.customRange[1];
   }
+  // 旧版"小组报告"选项只选了小组，这里按其归属补齐项目，服务端统一按"项目 + 小组"生成
+  const projectId =
+    generateForm.scope === 'group'
+      ? ledGroups.value.find((g) => g.groupId === generateForm.groupId)?.projectId
+      : generateForm.projectId;
   generating.value = true;
   genLoadingVisible.value = true;
   startGenSteps();
@@ -565,8 +624,8 @@ async function handleGenerate() {
       type: reportType.value,
       scope: generateForm.scope,
       targetUserId: generateForm.targetUserId,
-      projectId: generateForm.projectId,
-      groupId: generateForm.scope === 'project' ? generateForm.groupId : undefined,
+      projectId,
+      groupId: generateForm.scope === 'personal' ? undefined : generateForm.groupId,
       date: generateForm.periodMode === 'auto' ? generateForm.date : undefined,
       startDate,
       endDate,
