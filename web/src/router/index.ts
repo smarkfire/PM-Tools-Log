@@ -42,10 +42,9 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '我的日志' },
       },
       {
+        // 已与「我的日志」合并，保留旧地址兼容并重定向
         path: 'logs/v2',
-        name: 'MyLogsV2',
-        component: () => import('../views/logs/LogListV2.vue'),
-        meta: { title: '我的日志·新版' },
+        redirect: '/logs',
       },
       {
         path: 'logs/all',
@@ -63,7 +62,7 @@ const routes: RouteRecordRaw[] = [
         path: 'logs/write-v2',
         name: 'WriteLogV2',
         component: () => import('../views/logs/WriteLogV2.vue'),
-        meta: { title: '填写日志·新版' },
+        meta: { title: '日志填写Agent' },
       },
       {
         path: 'todos',

@@ -4,7 +4,7 @@
       <div class="header-left">
         <div class="page-title">{{ isTeam ? '团队日志' : '我的日志' }}</div>
         <div class="page-desc">
-          {{ isTeam ? '根据您的数据权限展示可见范围内成员的日志' : '我填写的所有工作日志' }}
+          {{ isTeam ? '根据您的数据权限展示可见范围内成员的日志' : '我填写的所有工作日志（新旧版填报均在此展示）' }}
         </div>
       </div>
       <div v-if="!isMobile" class="header-tools">
@@ -200,7 +200,7 @@
               {{ log.ai_score != null ? log.ai_score + ' 分' : '未评分' }}
             </span>
           </div>
-          <div v-if="log.project_name || isTeam" class="card-projects">
+          <div class="card-projects">
             <el-tag v-if="log.project_name" size="small" effect="light">{{ log.project_name }}</el-tag>
             <el-tag v-if="isTeam" size="small" type="info" effect="plain">{{ log.user_name }}</el-tag>
             <el-tag
@@ -467,8 +467,7 @@ async function loadLogs() {
     if (isTeam.value && query.userId) params.userId = query.userId;
     if (!isTeam.value) {
       params.userId = userStore.user?.id;
-      // 旧版"我的日志"只展示旧版填报（v1）的日志；新版对话式日志在"我的日志·新版"查看
-      params.source = 'v1';
+      // 新旧版填报的日志统一在此展示，按 source 字段以版本标签区分
     }
     if (dateRange.value) {
       params.startDate = dateRange.value[0];
