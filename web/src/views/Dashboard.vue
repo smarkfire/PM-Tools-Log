@@ -1,181 +1,224 @@
 <template>
   <div class="page-container dashboard">
-    <!-- 欢迎横幅 -->
-    <div class="hero-banner">
-      <div class="hero-content">
-        <div class="hero-greeting">{{ greeting }}，{{ userStore.user?.displayName }}</div>
-        <div class="hero-sub">
-          {{ userStore.roleLabel }} · 今天也要认真记录工作哦
+    <!-- 欢迎横幅：问候 + 本周进度环 -->
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="hero-eyebrow">
+          <span class="hero-dot"></span>
+          {{ todayLabel }} · {{ userStore.roleLabel }}
+        </div>
+        <h1 class="hero-title">{{ greeting }}，{{ displayName }}</h1>
+        <p class="hero-sub">
+          今天也要认真记录工作。AI 已就位，帮你把日志写清楚、把报告理明白。
+        </p>
+        <div class="hero-actions">
+          <el-button
+            v-if="menus.logsWrite !== false"
+            class="hero-btn"
+            type="primary"
+            size="large"
+            @click="go('/logs/write')"
+          >
+            <el-icon><EditPen /></el-icon>
+            <span>写今日日志</span>
+          </el-button>
+          <el-button
+            v-if="menus.logsWriteV2 !== false"
+            class="hero-btn-ghost"
+            size="large"
+            @click="go('/logs/write-v2')"
+          >
+            <el-icon><MagicStick /></el-icon>
+            <span>让 Agent 帮我写</span>
+          </el-button>
         </div>
       </div>
-      <el-button type="primary" size="large" class="hero-btn" @click="$router.push('/logs/write')">
-        <el-icon><EditPen /></el-icon>
-        <span>写日志</span>
-      </el-button>
-    </div>
 
-    <!-- 本周填写进度（行动导向） -->
-    <el-card shadow="never" class="week-card">
-      <div class="week-head">
-        <div class="week-head-left">
-          <el-icon class="week-icon"><Calendar /></el-icon>
-          <span class="week-title">本周填写进度</span>
+      <div class="hero-week">
+        <div class="week-ring" :style="weekRingStyle">
+          <div class="week-ring-inner">
+            <span class="ring-value">
+              {{ stats.weekProgress.filled }}<small>/{{ stats.weekProgress.total }}</small>
+            </span>
+            <span class="ring-label">本周填写</span>
+          </div>
         </div>
-        <span class="week-count">
-          {{ stats.weekProgress.filled }} <em>/ {{ stats.weekProgress.total }}</em> 天
-        </span>
+        <div class="week-copy">
+          <div class="week-copy-title">本周填写进度</div>
+          <div class="week-copy-main">
+            <template v-if="weekPercent >= 100">本周已填满</template>
+            <template v-else-if="stats.weekProgress.total > 0">
+              还差 <strong>{{ stats.weekProgress.total - stats.weekProgress.filled }}</strong> 天
+            </template>
+            <template v-else>暂无填写要求</template>
+          </div>
+          <div class="week-copy-tip">
+            {{ weekPercent >= 100 ? '保持记录节奏，报告会更省心' : '连续记录，AI 生成的报告更准确' }}
+          </div>
+        </div>
       </div>
-      <el-progress
-        :percentage="weekPercent"
-        :stroke-width="12"
-        :show-text="false"
-        :color="weekPercent >= 100 ? '#67c23a' : '#409eff'"
-        class="week-progress"
-      />
-      <div class="week-foot">
-        <span v-if="weekPercent >= 100" class="week-tip week-tip--done">本周日志已填满，继续保持！</span>
-        <span v-else class="week-tip">
-          本周还有 <strong>{{ stats.weekProgress.total - stats.weekProgress.filled }}</strong> 天未填，记得记录工作哦
-        </span>
-        <el-button
-          v-if="weekPercent < 100"
-          link
-          type="primary"
-          size="small"
-          @click="$router.push('/logs/write')"
+    </section>
+
+    <!-- 智能体集中展示 -->
+    <section class="ai-section">
+      <div class="section-head">
+        <div>
+          <div class="section-eyebrow">
+            <el-icon><MagicStick /></el-icon>
+            AI WORKBENCH
+          </div>
+          <h2 class="section-title">智能体</h2>
+          <p class="section-desc">把日常事务交给 AI：写日志、做计划、出报告、查资料。</p>
+        </div>
+        <span class="section-count">{{ aiAgents.length }} 项可用</span>
+      </div>
+
+      <aside class="usage-card">
+        <div class="usage-head">
+          <div class="usage-eyebrow">PERSONAL AI USAGE</div>
+          <div class="usage-title-row">
+            <span class="usage-title">我的 AI 用量</span>
+            <span class="usage-period">近 30 天</span>
+          </div>
+        </div>
+
+        <div class="usage-metrics">
+          <div class="usage-metric">
+            <span class="usage-value">{{ fmtAiNum(aiUsage?.totals.calls) }}</span>
+            <span class="usage-label">调用次数</span>
+          </div>
+          <div class="usage-metric">
+            <span class="usage-value">{{ fmtAiNum(aiUsage?.totals.totalTokens) }}</span>
+            <span class="usage-label">Token 消耗</span>
+          </div>
+          <div class="usage-metric">
+            <span class="usage-value">{{ fmtAiDuration(aiUsage?.totals.avgDurationMs) }}</span>
+            <span class="usage-label">平均耗时</span>
+          </div>
+          <div class="usage-metric">
+            <span class="usage-value">{{ aiUsage ? aiUsage.totals.successRate + '%' : '-' }}</span>
+            <span class="usage-label">成功率</span>
+          </div>
+        </div>
+
+        <div class="usage-foot">
+          <span>仅统计本人调用</span>
+          <button
+            v-if="userStore.isDirector"
+            type="button"
+            class="usage-link"
+            @click="go('/admin/ai-usage')"
+          >
+            全站用量 →
+          </button>
+          <button v-else type="button" class="usage-link" @click="go('/profile')">
+            配置 AI Key →
+          </button>
+        </div>
+      </aside>
+
+      <div class="agent-grid">
+        <button
+          v-for="agent in aiAgents"
+          :key="agent.key"
+          type="button"
+          class="agent-card"
+          :class="'accent-' + agent.accent"
+          @click="go(agent.route)"
         >
-          去填写
-        </el-button>
+          <div class="agent-top">
+            <span class="agent-icon">
+              <el-icon :size="21"><component :is="agent.icon" /></el-icon>
+            </span>
+            <span v-if="agent.hot" class="agent-badge">推荐</span>
+            <el-icon class="agent-arrow"><ArrowRight /></el-icon>
+          </div>
+          <div class="agent-name">{{ agent.name }}</div>
+          <div class="agent-desc">{{ agent.desc }}</div>
+          <div class="agent-foot">
+            <span class="agent-tag">{{ agent.category }}</span>
+            <span
+              v-if="agentStatus(agent.feature)"
+              class="agent-usage"
+              title="全站近 30 天调用次数"
+            >
+              <i></i>
+              {{ agentStatus(agent.feature) }}
+            </span>
+          </div>
+        </button>
       </div>
-    </el-card>
+    </section>
 
-    <!-- 统计卡片（按数据权限视图区分团队/个人） -->
-    <el-row :gutter="16" class="stat-row">
-      <el-col v-for="c in cards" :key="c.label" :xs="12" :sm="6">
-        <el-card shadow="hover" class="stat-card" :class="'stat-card--' + c.color">
-          <div class="stat-item">
-            <div class="stat-icon">
-              <el-icon :size="22"><component :is="c.icon" /></el-icon>
+    <!-- 关键数据 -->
+    <section class="stat-grid">
+      <div
+        v-for="c in cards"
+        :key="c.label"
+        class="stat-card"
+        :class="'stat-card--' + c.color"
+      >
+        <div class="stat-icon">
+          <el-icon :size="21"><component :is="c.icon" /></el-icon>
+        </div>
+        <div class="stat-info">
+          <div class="stat-value">{{ c.display }}</div>
+          <div class="stat-label">{{ c.label }}</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 趋势与分布 -->
+    <section class="charts-grid">
+      <div class="chart-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">近 7 日填写趋势</div>
+            <div class="card-sub">{{ stats.scopeType === 'team' ? '团队' : '我的' }} · 按天统计</div>
+          </div>
+          <span class="card-chip">近 7 天</span>
+        </div>
+        <div class="trend-chart">
+          <div
+            v-for="d in trend7dFull"
+            :key="d.date"
+            class="trend-col"
+            :class="{ 'is-today': d.isToday }"
+          >
+            <span class="trend-val">{{ d.cnt }}</span>
+            <div class="trend-bar-track">
+              <div class="trend-bar" :style="{ height: d.height + 'px' }"></div>
             </div>
-            <div class="stat-info">
-              <div class="stat-value">{{ c.display }}</div>
-              <div class="stat-label">{{ c.label }}</div>
+            <span class="trend-date" :class="{ 'trend-today': d.isToday }">{{ d.label }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="stats.byProject?.length" class="chart-card dist-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">各项目日志数量</div>
+            <div class="card-sub">最近统计</div>
+          </div>
+          <span class="card-chip">{{ stats.byProject.length }} 个项目</span>
+        </div>
+        <div class="project-bars">
+          <div v-for="item in stats.byProject" :key="item.id" class="project-bar-item">
+            <span class="bar-label" :title="item.name">{{ item.name }}</span>
+            <div class="bar-track">
+              <div class="bar-fill" :style="{ width: barWidth(item.cnt) + '%' }"></div>
             </div>
+            <span class="bar-value">{{ item.cnt }}</span>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <!-- 我的 AI 用量（仅统计当前登录用户本人） -->
-    <el-card shadow="never" class="ai-usage-card" v-loading="aiUsageLoading">
-      <template #header>
-        <div class="dist-header">
-          <span class="card-title">我的 AI 用量</span>
-          <span class="dist-hint">近 30 天 · 仅统计本人调用</span>
-        </div>
-      </template>
-      <div class="ai-usage-grid">
-        <div class="ai-metric">
-          <div class="ai-metric-value">{{ fmtAiNum(aiUsage?.totals.calls) }}</div>
-          <div class="ai-metric-label">调用次数</div>
-        </div>
-        <div class="ai-metric">
-          <div class="ai-metric-value">{{ fmtAiNum(aiUsage?.totals.totalTokens) }}</div>
-          <div class="ai-metric-label">Token 消耗</div>
-        </div>
-        <div class="ai-metric">
-          <div class="ai-metric-value">{{ fmtAiDuration(aiUsage?.totals.avgDurationMs) }}</div>
-          <div class="ai-metric-label">平均响应耗时</div>
-        </div>
-        <div class="ai-metric">
-          <div class="ai-metric-value">{{ aiUsage ? aiUsage.totals.successRate + '%' : '-' }}</div>
-          <div class="ai-metric-label">调用成功率</div>
         </div>
       </div>
-    </el-card>
-
-    <!-- 快捷操作 -->
-    <el-row :gutter="16" class="action-row">
-      <el-col :xs="24" :sm="12" :md="8">
-        <el-card shadow="hover" class="action-card" @click="$router.push('/logs/write')">
-          <div class="action-icon action-icon--blue">
-            <el-icon :size="24"><EditPen /></el-icon>
-          </div>
-          <div class="action-text">
-            <div class="action-title">填写日志</div>
-            <div class="action-desc">记录今天的工作，可用 AI 优化</div>
-          </div>
-          <el-icon class="action-arrow"><ArrowRight /></el-icon>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :sm="12" :md="8">
-        <el-card shadow="hover" class="action-card" @click="$router.push('/reports')">
-          <div class="action-icon action-icon--green">
-            <el-icon :size="24"><DataAnalysis /></el-icon>
-          </div>
-          <div class="action-text">
-            <div class="action-title">生成报告</div>
-            <div class="action-desc">AI 一键生成个人/项目周报月报</div>
-          </div>
-          <el-icon class="action-arrow"><ArrowRight /></el-icon>
-        </el-card>
-      </el-col>
-      <el-col :xs="24" :sm="12" :md="8">
-        <el-card shadow="hover" class="action-card" @click="$router.push('/chat')">
-          <div class="action-icon action-icon--orange">
-            <el-icon :size="24"><ChatDotRound /></el-icon>
-          </div>
-          <div class="action-text">
-            <div class="action-title">AI 助手</div>
-            <div class="action-desc">基于日志数据权限的智能问答</div>
-          </div>
-          <el-icon class="action-arrow"><ArrowRight /></el-icon>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <!-- 近 7 日填写趋势（主图） -->
-    <el-card shadow="never" class="trend-card">
-      <template #header>
-        <div class="dist-header">
-          <span class="card-title">近 7 日填写趋势</span>
-          <span class="dist-hint">{{ stats.scopeType === 'team' ? '团队' : '我的' }} · 按天统计</span>
-        </div>
-      </template>
-      <div class="trend-chart">
-        <div v-for="d in trend7dFull" :key="d.date" class="trend-col">
-          <span class="trend-val">{{ d.cnt }}</span>
-          <div class="trend-bar-track">
-            <div class="trend-bar" :style="{ height: d.height + 'px' }"></div>
-          </div>
-          <span class="trend-date" :class="{ 'trend-today': d.isToday }">{{ d.label }}</span>
-        </div>
-      </div>
-    </el-card>
-
-    <!-- 各项目日志分布（次图） -->
-    <el-card shadow="never" v-if="stats.byProject?.length" class="dist-card">
-      <template #header>
-        <div class="dist-header">
-          <span class="card-title">各项目日志数量</span>
-          <span class="dist-hint">最近统计</span>
-        </div>
-      </template>
-      <div class="project-bars">
-        <div v-for="item in stats.byProject" :key="item.id" class="project-bar-item">
-          <span class="bar-label">{{ item.name }}</span>
-          <div class="bar-track">
-            <div class="bar-fill" :style="{ width: barWidth(item.cnt) + '%' }"></div>
-          </div>
-          <span class="bar-value">{{ item.cnt }}</span>
-        </div>
-      </div>
-    </el-card>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, type Component } from 'vue';
+import { useRouter } from 'vue-router';
 import {
   Document,
   Calendar,
@@ -185,12 +228,23 @@ import {
   DataAnalysis,
   ChatDotRound,
   ArrowRight,
+  MagicStick,
 } from '@element-plus/icons-vue';
-import { logApi, projectApi, aiUsageApi, type AiUsagePersonal } from '../api';
+import {
+  logApi,
+  projectApi,
+  aiUsageApi,
+  type AiUsageOverview,
+  type AiUsagePersonal,
+} from '../api';
 import { useUserStore } from '../stores/user';
+import { useConfigStore } from '../stores/config';
 import type { LogStats, Project } from '../types';
 
+const router = useRouter();
 const userStore = useUserStore();
+const configStore = useConfigStore();
+
 const stats = ref<LogStats>({
   scopeType: 'self',
   total: 0,
@@ -207,7 +261,21 @@ const projects = ref<Project[]>([]);
 
 // 我的 AI 用量
 const aiUsage = ref<AiUsagePersonal | null>(null);
-const aiUsageLoading = ref(false);
+// 全站各功能用量（仅项目总监/管理员可获取，用于智能体卡片状态）
+const aiOverview = ref<AiUsageOverview | null>(null);
+
+const menus = computed(() => configStore.menuVisibility);
+const displayName = computed(() => userStore.user?.displayName || userStore.user?.username || '同学');
+
+const todayLabel = computed(() => {
+  const d = new Date();
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · ${weekdays[d.getDay()]}`;
+});
+
+function go(path: string) {
+  router.push(path);
+}
 
 function fmtAiNum(n?: number | null): string {
   if (n === null || n === undefined) return '-';
@@ -255,6 +323,10 @@ const weekPercent = computed(() => {
   return Math.min(100, Math.round((filled / total) * 100));
 });
 
+const weekRingStyle = computed(() => ({
+  background: `conic-gradient(#6ea8ff ${weekPercent.value}%, rgba(255, 255, 255, 0.14) 0)`,
+}));
+
 // 近 7 日趋势：补全缺失日期为 0，按最大值归一化柱高
 function localDateStr(d: Date) {
   const y = d.getFullYear();
@@ -281,7 +353,7 @@ const trend7dFull = computed(() => {
     });
   }
   const max = Math.max(...days.map((x) => x.cnt), 1);
-  days.forEach((x) => (x.height = Math.round((x.cnt / max) * 80)));
+  days.forEach((x) => (x.height = Math.round((x.cnt / max) * 92)));
   return days;
 });
 
@@ -290,20 +362,119 @@ function barWidth(cnt: number) {
   return Math.max(8, (cnt / max) * 100);
 }
 
+// ==================== 智能体 ====================
+interface AgentItem {
+  key: string;
+  name: string;
+  desc: string;
+  category: string;
+  route: string;
+  icon: Component;
+  accent: string;
+  feature?: string;
+  hot?: boolean;
+}
+
+const aiAgents = computed<AgentItem[]>(() => {
+  const m = menus.value;
+  const list: AgentItem[] = [
+    {
+      key: 'plan',
+      name: 'AI 项目计划',
+      desc: '一句需求生成计划草稿，AI 质检帮你查漏补缺。',
+      category: '计划',
+      route: '/plans',
+      icon: Calendar,
+      accent: 'violet',
+    },
+    {
+      key: 'log-agent',
+      name: 'AI 日志填写',
+      desc: '对话式梳理今日工作，自动生成并质检规范日志。',
+      category: '日志',
+      route: '/logs/write-v2',
+      icon: MagicStick,
+      accent: 'indigo',
+      feature: 'log_optimize',
+      hot: true,
+    },
+    {
+      key: 'report',
+      name: 'AI 报告生成',
+      desc: '基于工作日志，一键生成个人 / 项目周报月报。',
+      category: '报告',
+      route: '/reports',
+      icon: DataAnalysis,
+      accent: 'emerald',
+      feature: 'report',
+    },
+    {
+      key: 'chat',
+      name: 'AI 助手',
+      desc: '按你的日志数据权限，随时问答与检索。',
+      category: '问答',
+      route: '/chat',
+      icon: ChatDotRound,
+      accent: 'amber',
+      feature: 'chat',
+    },
+  ];
+
+  return list.filter((a) => {
+    switch (a.key) {
+      case 'log-agent':
+        return m.logsWriteV2 !== false;
+      case 'plan':
+        return m.plans !== false;
+      case 'report':
+        return m.reports !== false;
+      case 'chat':
+        return m.chat !== false;
+      default:
+        return true;
+    }
+  });
+});
+
+const featureCalls = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {};
+  for (const f of aiOverview.value?.byFeature || []) map[f.feature] = f.calls;
+  return map;
+});
+
+function agentStatus(feature?: string): string {
+  if (!feature) return '';
+  const calls = featureCalls.value[feature];
+  if (!calls) return '';
+  return `近 30 天 ${fmtAiNum(calls)} 次`;
+}
+
+// ==================== 数据加载 ====================
 async function loadAiUsage() {
-  aiUsageLoading.value = true;
   try {
     const res = await aiUsageApi.my(30);
     aiUsage.value = res.data;
   } catch {
     // 用量接口异常不影响工作台其他内容
-  } finally {
-    aiUsageLoading.value = false;
+  }
+}
+
+async function loadAiOverview() {
+  try {
+    const res = await aiUsageApi.overview(30);
+    aiOverview.value = res.data;
+  } catch {
+    // 非管理员或接口异常时静默降级
   }
 }
 
 onMounted(async () => {
+  if (userStore.isLoggedIn && !configStore.loaded) {
+    configStore.fetchMenus();
+  }
   loadAiUsage();
+  if (userStore.isDirector) loadAiOverview();
+
   try {
     const [statsRes, projectRes] = await Promise.all([logApi.stats(), projectApi.list()]);
     stats.value = statsRes.data;
@@ -316,265 +487,672 @@ onMounted(async () => {
 
 <style scoped>
 .dashboard {
-  max-width: 1200px;
+  --ink-900: #101828;
+  --ink-700: #344054;
+  --ink-500: #667085;
+  --line: #e9edf3;
+  --card-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 28px -18px rgba(16, 24, 40, 0.18);
+  max-width: 1280px;
   margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
 
-/* 欢迎横幅 */
-.hero-banner {
+/* ==================== 欢迎横幅 ==================== */
+.hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 22px 24px;
-  margin-bottom: 16px;
-  border-radius: var(--radius-xl, 14px);
-  background: linear-gradient(120deg, #1d2939 0%, #2a3a52 55%, #3b4f6e 100%);
+  gap: 24px;
+  padding: 26px 28px;
+  border-radius: 20px;
   color: #fff;
-  box-shadow: 0 8px 24px rgba(29, 41, 57, 0.18);
+  background: linear-gradient(118deg, #141e2c 0%, #1b293c 46%, #254063 100%);
+  box-shadow: 0 20px 44px -26px rgba(20, 30, 44, 0.75);
 }
 
-.hero-greeting {
-  font-size: 20px;
-  font-weight: 600;
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 38px 38px;
+  -webkit-mask-image: linear-gradient(115deg, rgba(0, 0, 0, 0.9), transparent 72%);
+  mask-image: linear-gradient(115deg, rgba(0, 0, 0, 0.9), transparent 72%);
+}
+
+.hero::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  width: 380px;
+  height: 380px;
+  right: -90px;
+  top: -170px;
+  background: radial-gradient(circle, rgba(88, 146, 255, 0.55), transparent 64%);
+}
+
+.hero-copy {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 12px;
   letter-spacing: 0.3px;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.hero-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5eead4;
+  box-shadow: 0 0 0 3px rgba(94, 234, 212, 0.18);
+}
+
+.hero-title {
+  margin-top: 14px;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.2px;
 }
 
 .hero-sub {
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.72);
-  margin-top: 6px;
+  max-width: 540px;
+  margin-top: 8px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.66);
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
 }
 
 .hero-btn {
-  flex-shrink: 0;
-  border-radius: 10px;
+  border: none;
   font-weight: 600;
-  box-shadow: 0 4px 14px rgba(64, 158, 255, 0.4);
+  border-radius: 10px;
+  background: linear-gradient(135deg, #4f8cff, #2f6bff);
+  box-shadow: 0 10px 22px -10px rgba(64, 140, 255, 0.85);
 }
 
-/* 本周填写进度 */
-.week-card {
+.hero-btn:hover,
+.hero-btn:focus {
+  background: linear-gradient(135deg, #5f98ff, #3f79ff);
+}
+
+.hero-btn-ghost {
+  color: #dbe7ff;
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+}
+
+.hero-btn-ghost:hover,
+.hero-btn-ghost:focus {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.hero-week {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(6px);
+}
+
+.week-ring {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.week-ring-inner {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: #182334;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.ring-value {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ring-value small {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.ring-label {
+  margin-top: 5px;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.week-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.week-copy-title {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.week-copy-main {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.week-copy-main strong {
+  color: #ffd28a;
+  font-size: 16px;
+}
+
+.week-copy-tip {
+  max-width: 150px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* ==================== 智能体 ==================== */
+.ai-section {
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background:
+    radial-gradient(560px 180px at 8% 0%, rgba(99, 102, 241, 0.06), transparent 70%),
+    #fff;
+  box-shadow: var(--card-shadow);
+}
+
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 16px;
-  border-left: 4px solid var(--primary-color, #409eff);
 }
 
-.week-card :deep(.el-card__body) {
-  padding: 16px 20px;
+.section-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  color: #6d7cf5;
 }
 
-.week-head {
+.section-title {
+  margin-top: 4px;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ink-900);
+}
+
+.section-desc {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--ink-500);
+}
+
+.section-count {
+  flex-shrink: 0;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #f2f4f7;
+  font-size: 11.5px;
+  color: var(--ink-500);
+}
+
+.agent-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.agent-card {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 156px;
+  padding: 16px 16px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03);
+  transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+}
+
+.agent-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(130px 100px at 100% 0%, var(--accent-soft), transparent 72%);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.agent-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--accent-soft-strong);
+  box-shadow: 0 16px 32px -20px var(--accent-shadow);
+}
+
+.agent-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.agent-top {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.agent-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-deep));
+  box-shadow: 0 9px 18px -9px var(--accent);
+}
+
+.agent-badge {
+  margin-left: 2px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.agent-arrow {
+  margin-left: auto;
+  margin-top: 6px;
+  color: #b6bfcc;
+  transition: transform 0.2s ease, color 0.2s ease;
+}
+
+.agent-card:hover .agent-arrow {
+  transform: translateX(4px);
+  color: var(--accent);
+}
+
+.agent-name {
+  position: relative;
+  z-index: 1;
+  margin-top: 12px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink-900);
+  letter-spacing: 0.1px;
+}
+
+.agent-desc {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-500);
+}
+
+.agent-foot {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-top: 12px;
 }
 
-.week-head-left {
+.agent-tag {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f5f7fa;
+  color: var(--ink-500);
+  font-size: 10.5px;
+}
+
+.agent-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.agent-usage i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* 主题色 */
+.agent-card.accent-indigo {
+  --accent: #4f6ef7;
+  --accent-deep: #3a52d8;
+  --accent-soft: #eef1ff;
+  --accent-soft-strong: #c7d2fe;
+  --accent-shadow: rgba(79, 110, 247, 0.5);
+}
+.agent-card.accent-violet {
+  --accent: #8b5cf6;
+  --accent-deep: #6d3fe0;
+  --accent-soft: #f3edff;
+  --accent-soft-strong: #ddd0ff;
+  --accent-shadow: rgba(139, 92, 246, 0.5);
+}
+.agent-card.accent-emerald {
+  --accent: #10b981;
+  --accent-deep: #059669;
+  --accent-soft: #e7f8f1;
+  --accent-soft-strong: #b5ecd9;
+  --accent-shadow: rgba(16, 185, 129, 0.5);
+}
+.agent-card.accent-amber {
+  --accent: #f59e0b;
+  --accent-deep: #d97d06;
+  --accent-soft: #fef4e2;
+  --accent-soft-strong: #fde3ac;
+  --accent-shadow: rgba(245, 158, 11, 0.5);
+}
+
+/* 我的 AI 用量（横向深色摘要条） */
+.usage-card {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(150px, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 22px;
+  margin-bottom: 14px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  color: #fff;
+  background: linear-gradient(160deg, #111c2e 0%, #1b2c47 58%, #233a5e 100%);
+  box-shadow: 0 20px 38px -26px rgba(17, 28, 46, 0.8);
+}
+
+.usage-card::after {
+  content: '';
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  right: -100px;
+  bottom: -120px;
+  background: radial-gradient(circle, rgba(124, 92, 255, 0.5), transparent 66%);
+  pointer-events: none;
+}
+
+.usage-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.usage-eyebrow {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.usage-title-row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.week-icon {
-  color: var(--primary-color, #409eff);
-  font-size: 18px;
-}
-
-.week-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.week-count {
-  font-size: 14px;
-  color: var(--text-regular);
-}
-
-.week-count em {
-  font-style: normal;
-  font-size: 20px;
+.usage-title {
+  font-size: 16px;
   font-weight: 700;
-  color: var(--primary-color, #409eff);
+  white-space: nowrap;
 }
 
-.week-progress {
-  margin-bottom: 10px;
-}
-
-.week-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.week-tip {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.week-tip strong {
-  color: var(--danger-color, #f56c6c);
-}
-
-.week-tip--done {
-  color: var(--success-color, #67c23a);
-}
-
-/* 统计卡片 */
-.stat-row {
-  margin-bottom: 4px;
-}
-
-.stat-card {
-  margin-bottom: 12px;
-}
-
-.stat-card :deep(.el-card__body) {
-  padding: 18px;
-}
-
-.stat-item {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.stat-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.usage-period {
   flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.09);
+  color: #c7d7f5;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.usage-metrics {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.usage-metric {
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.usage-value {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.usage-label {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.52);
+}
+
+.usage-foot {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.48);
+  white-space: nowrap;
+}
+
+.usage-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: #9cc2ff;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.usage-link:hover {
   color: #fff;
 }
 
-.stat-card--blue .stat-icon { background: linear-gradient(135deg, #409eff, #337ecc); box-shadow: 0 4px 12px rgba(64, 158, 255, 0.3); }
-.stat-card--green .stat-icon { background: linear-gradient(135deg, #67c23a, #4a9c2e); box-shadow: 0 4px 12px rgba(103, 194, 58, 0.3); }
-.stat-card--orange .stat-icon { background: linear-gradient(135deg, #e6a23c, #c87f17); box-shadow: 0 4px 12px rgba(230, 162, 60, 0.3); }
-.stat-card--purple .stat-icon { background: linear-gradient(135deg, #9b59e6, #7d3bc4); box-shadow: 0 4px 12px rgba(155, 89, 230, 0.3); }
+/* ==================== 关键数据 ==================== */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.stat-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: var(--card-shadow);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px -20px rgba(16, 24, 40, 0.35);
+}
+
+.stat-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.stat-card--blue .stat-icon {
+  color: #2f6bff;
+  background: #eaf1ff;
+}
+.stat-card--green .stat-icon {
+  color: #059669;
+  background: #e6f8f0;
+}
+.stat-card--orange .stat-icon {
+  color: #d97706;
+  background: #fef3e2;
+}
+.stat-card--purple .stat-icon {
+  color: #7c4ddb;
+  background: #f1eaff;
+}
+
+.stat-info {
+  min-width: 0;
+}
 
 .stat-value {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 700;
-  color: var(--text-primary);
-  line-height: 1.2;
+  line-height: 1.15;
+  color: var(--ink-900);
   white-space: nowrap;
 }
 
 .stat-label {
-  font-size: 13px;
-  color: var(--text-secondary);
-  margin-top: 3px;
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--ink-500);
 }
 
-/* 我的 AI 用量 */
-.ai-usage-card {
-  margin: 4px 0 12px;
-}
-
-.ai-usage-card :deep(.el-card__body) {
-  padding: 16px 18px;
-}
-
-.ai-usage-grid {
+/* ==================== 趋势与分布 ==================== */
+.charts-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 16px;
 }
 
-.ai-metric {
-  text-align: center;
-  padding: 6px 8px;
-  border-radius: 10px;
-  background: #f8f9fb;
+.chart-card {
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: var(--card-shadow);
 }
 
-.ai-metric-value {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--primary-color, #409eff);
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.ai-metric-label {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-top: 4px;
-}
-
-/* 快捷操作 */
-.action-row {
-  margin-bottom: 4px;
-}
-
-.action-card {
-  margin-bottom: 12px;
-  cursor: pointer;
-  transition: transform var(--transition-base), box-shadow var(--transition-base);
-}
-
-.action-card :deep(.el-card__body) {
+.card-head {
   display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 18px;
-  width: 100%;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 18px;
 }
 
-.action-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: #fff;
-}
-
-.action-icon--blue { background: linear-gradient(135deg, #409eff, #337ecc); }
-.action-icon--green { background: linear-gradient(135deg, #67c23a, #4a9c2e); }
-.action-icon--orange { background: linear-gradient(135deg, #e6a23c, #c87f17); }
-
-.action-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.action-title {
+.card-title {
   font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-weight: 650;
+  color: var(--ink-900);
 }
 
-.action-desc {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-top: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.card-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-500);
+}
+
+.card-chip {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #f5f7fa;
+  color: var(--ink-500);
+  font-size: 10.5px;
   white-space: nowrap;
-}
-
-.action-arrow {
-  color: var(--text-placeholder);
-  transition: transform var(--transition-base), color var(--transition-base);
-}
-
-.action-card:hover .action-arrow {
-  transform: translateX(4px);
-  color: var(--primary-color);
-}
-
-/* 近 7 日趋势图 */
-.trend-card {
-  margin-bottom: 16px;
 }
 
 .trend-chart {
@@ -582,135 +1160,211 @@ onMounted(async () => {
   align-items: flex-end;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 4px 0;
-  height: 150px;
+  height: 184px;
+  padding: 0 4px;
 }
 
 .trend-col {
   flex: 1;
+  min-width: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  height: 100%;
 }
 
 .trend-val {
-  font-size: 12px;
+  height: 17px;
+  font-size: 11px;
   font-weight: 600;
-  color: var(--text-regular);
-  height: 18px;
+  color: var(--ink-500);
 }
 
 .trend-bar-track {
   flex: 1;
   width: 100%;
-  max-width: 36px;
+  max-width: 44px;
   display: flex;
   align-items: flex-end;
-  justify-content: center;
 }
 
 .trend-bar {
   width: 100%;
-  border-radius: 6px 6px 0 0;
-  background: linear-gradient(180deg, #79bbff, #409eff);
-  transition: height 0.6s cubic-bezier(0.22, 1, 0.36, 1);
-  box-shadow: 0 2px 6px rgba(64, 158, 255, 0.25);
+  border-radius: 7px 7px 3px 3px;
+  background: linear-gradient(180deg, #8fc2ff, #4f8cff);
+  box-shadow: 0 8px 16px -10px rgba(64, 158, 255, 0.7);
+  transition: height 0.6s cubic-bezier(0.22, 1, 0.36, 1), filter 0.2s ease;
+}
+
+.trend-col.is-today .trend-bar {
+  background: linear-gradient(180deg, #9d8bff, #5b6cf5);
+  box-shadow: 0 8px 16px -10px rgba(91, 108, 245, 0.75);
+}
+
+.trend-bar:hover {
+  filter: brightness(1.06);
 }
 
 .trend-date {
-  font-size: 12px;
-  color: var(--text-secondary);
   margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--ink-500);
 }
 
 .trend-today {
-  color: var(--primary-color, #409eff);
+  color: #4f6ef7;
   font-weight: 600;
 }
 
-/* 项目分布 */
-.dist-card {
-  margin-top: 4px;
-}
-
-.dist-header {
+.project-bars {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.card-title {
-  font-weight: 600;
-}
-
-.dist-hint {
-  font-size: 12px;
-  color: var(--text-placeholder);
+  flex-direction: column;
+  gap: 14px;
+  max-height: 188px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .project-bar-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 100px) minmax(0, 1fr) 34px;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.project-bar-item:last-child {
-  margin-bottom: 0;
+  gap: 10px;
 }
 
 .bar-label {
-  width: 140px;
-  font-size: 13px;
-  color: var(--text-regular);
-  text-align: right;
   overflow: hidden;
+  font-size: 12.5px;
+  color: #475467;
+  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .bar-track {
-  flex: 1;
-  height: 16px;
-  background: #f0f2f5;
-  border-radius: 8px;
+  height: 8px;
   overflow: hidden;
+  border-radius: 999px;
+  background: #f2f4f7;
 }
 
 .bar-fill {
   height: 100%;
-  background: linear-gradient(90deg, #409eff, #79bbff);
-  border-radius: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4f8cff, #7c5cff);
   transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
-  box-shadow: 0 2px 6px rgba(64, 158, 255, 0.25);
 }
 
 .bar-value {
-  width: 40px;
-  font-size: 13px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--text-regular);
-  flex-shrink: 0;
+  color: #475467;
   text-align: right;
 }
 
+/* ==================== 响应式 ==================== */
+@media (max-width: 1200px) {
+  .agent-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1100px) {
+  .usage-card {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .usage-foot {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 992px) {
+  .charts-grid {
+    grid-template-columns: 1fr;
+  }
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 768px) {
-  .hero-banner {
-    padding: 16px;
+  .dashboard {
+    gap: 14px;
   }
-  .hero-greeting {
-    font-size: 17px;
+  .hero {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 18px;
+    padding: 20px;
+    border-radius: 16px;
   }
-  .bar-label {
-    width: 90px;
+  .hero-title {
+    font-size: 21px;
+  }
+  .hero-week {
+    justify-content: flex-start;
   }
   .trend-chart {
-    gap: 4px;
+    height: 156px;
+    gap: 6px;
   }
-  .ai-usage-grid {
-    grid-template-columns: repeat(2, 1fr);
+}
+
+@media (max-width: 640px) {
+  .usage-metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .ai-section {
+    padding: 16px 14px;
+  }
+  .section-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .agent-grid {
+    grid-template-columns: 1fr;
+  }
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stat-card {
+    gap: 10px;
+    padding: 13px 14px;
+  }
+  .stat-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+  }
+  .stat-value {
+    font-size: 19px;
+  }
+  .hero-week {
+    padding: 12px 14px;
+  }
+  .week-ring {
+    width: 76px;
+    height: 76px;
+  }
+  .week-ring-inner {
+    width: 60px;
+    height: 60px;
+  }
+  .ring-value {
+    font-size: 17px;
+  }
+  .week-copy-tip {
+    max-width: 120px;
+  }
+  .project-bar-item {
+    grid-template-columns: minmax(0, 74px) minmax(0, 1fr) 30px;
+    gap: 8px;
   }
 }
 </style>
